@@ -1,0 +1,292 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Outlook Go</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='2' y='6' width='28' height='20' rx='3' fill='%230F6CBD'/%3E%3Cpath d='M4 9l12 9 12-9' stroke='white' stroke-width='2.4' fill='none'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+
+<!-- Icon sprite (stroke icons, 24x24) -->
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+  <defs>
+    <symbol id="i-mail" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3.5 7.5 12 13.5l8.5-6"/></symbol>
+    <symbol id="i-mail-open" viewBox="0 0 24 24"><path d="M3 10.5 12 3.5l9 7V19a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M3 10.5 12 16.5l9-6"/></symbol>
+    <symbol id="i-mail-unread" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="M3.5 7.5 12 13.5l8.5-6"/><circle cx="18.5" cy="6" r="3" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2.5"/><path d="M3 10h18M8 3v4M16 3v4"/></symbol>
+    <symbol id="i-compose" viewBox="0 0 24 24"><path d="M4 20h4L18.5 9.5a2.83 2.83 0 1 0-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20.5 12a8.5 8.5 0 1 1-2.5-6"/><path d="M20.5 3.5V9H15"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M19 12H5M12 19l-7-7 7-7"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+    <symbol id="i-reply" viewBox="0 0 24 24"><path d="M10 16l-5-4.5L10 7"/><path d="M5 11.5h9a6 6 0 0 1 6 6V19"/></symbol>
+    <symbol id="i-reply-all" viewBox="0 0 24 24"><path d="M8 16l-5-4.5L8 7"/><path d="M13 16l-5-4.5L13 7"/><path d="M8 11.5h6a6 6 0 0 1 6 6V19"/></symbol>
+    <symbol id="i-forward" viewBox="0 0 24 24"><path d="M14 16l5-4.5L14 7"/><path d="M19 11.5h-9a6 6 0 0 0-6 6V19"/></symbol>
+    <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+    <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="4.5" rx="1.5"/><path d="M5 8.5V18a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8.5"/><path d="M10 12.5h4"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9.5 7V5.2A1.2 1.2 0 0 1 10.7 4h2.6a1.2 1.2 0 0 1 1.2 1.2V7"/><path d="M6.5 7l.8 12a2 2 0 0 0 2 1.9h5.4a2 2 0 0 0 2-1.9l.8-12"/><path d="M10 11v6M14 11v6"/></symbol>
+    <symbol id="i-paperclip" viewBox="0 0 24 24"><path d="M20.5 12.2l-7.8 7.8a5.1 5.1 0 0 1-7.2-7.2l8-8a3.4 3.4 0 0 1 4.8 4.8l-7.9 7.9a1.7 1.7 0 0 1-2.4-2.4l7.3-7.3"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20.5 20.5 16 16"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-chevron-left" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></symbol>
+    <symbol id="i-chevron-right" viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+    <symbol id="i-pin" viewBox="0 0 24 24"><path d="M12 21.5S19 15.4 19 10.2A7 7 0 1 0 5 10.2c0 5.2 7 11.3 7 11.3z"/><circle cx="12" cy="10" r="2.6"/></symbol>
+    <symbol id="i-video" viewBox="0 0 24 24"><rect x="3" y="6" width="12.5" height="12" rx="2.5"/><path d="M15.5 10.5 21 7.5v9l-5.5-3z"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9.5" cy="8" r="3.5"/><path d="M3.5 19.5a6 6 0 0 1 12 0"/><path d="M16.5 5.6a3.4 3.4 0 0 1 0 4.9M18 14.4a6 6 0 0 1 2.8 5.1"/></symbol>
+    <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M5 20a7 7 0 0 1 14 0"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M4.5 11.5 20 4l-4.5 16-4-6.5z"/><path d="M11.5 13.5 20 4"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L18.5 9.5a2.83 2.83 0 1 0-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></symbol>
+    <symbol id="i-external" viewBox="0 0 24 24"><path d="M14 4.5h5.5V10"/><path d="M19.5 4.5 12 12"/><path d="M19 14.5V18a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h3.5"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 4.6 2.9 17.4A2 2 0 0 0 4.6 20.4h14.8a2 2 0 0 0 1.7-3L13.7 4.6a2 2 0 0 0-3.4 0z"/><path d="M12 9.5V13M12 16.5h.01"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 8h9M19 8h1M4 16h1M11 16h9"/><circle cx="15.5" cy="8" r="2.2"/><circle cx="7.5" cy="16" r="2.2"/></symbol>
+    <symbol id="i-logout" viewBox="0 0 24 24"><path d="M9.5 21H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.5"/><path d="M16 16.5 20.5 12 16 7.5"/><path d="M20.5 12H9.5"/></symbol>
+    <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M21 13h-5l-1.5 2.5h-5L8 13H3"/><path d="M6 4.5h12L21 13v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-5z"/></symbol>
+    <symbol id="i-calendar-empty" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2.5"/><path d="M3 10h18M8 3v4M16 3v4"/><path d="M9.5 15.5h5"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v10.5"/><path d="M7.5 10.5 12 15l4.5-4.5"/><path d="M5 19.5h14"/></symbol>
+    <symbol id="i-bold" viewBox="0 0 24 24"><path d="M7 4.5h6.2a4 4 0 0 1 0 8H7z"/><path d="M7 12.5h7a4 4 0 0 1 0 8H7z"/></symbol>
+    <symbol id="i-italic" viewBox="0 0 24 24"><path d="M15 4.5h-5M14 19.5H9M14.5 4.5l-5 15"/></symbol>
+    <symbol id="i-underline" viewBox="0 0 24 24"><path d="M7 4.5v6a5 5 0 0 0 10 0v-6M6 20h12"/></symbol>
+    <symbol id="i-strike" viewBox="0 0 24 24"><path d="M5 12h14M8 8.2c0-2 1.8-3.4 4-3.4s3.8 1.2 4 3M16 15.8c0 2-1.8 3.4-4 3.4s-4-1.4-4-3.4"/></symbol>
+    <symbol id="i-list-bullet" viewBox="0 0 24 24"><path d="M9 6.5h11M9 12h11M9 17.5h11"/><circle cx="4.8" cy="6.5" r="1.2"/><circle cx="4.8" cy="12" r="1.2"/><circle cx="4.8" cy="17.5" r="1.2"/></symbol>
+    <symbol id="i-list-number" viewBox="0 0 24 24"><path d="M10 6.5h10M10 12h10M10 17.5h10M4 5.5h1.4v3M3.6 8.5h2.8M3.8 15.2c.2-.7.8-1.2 1.5-1.2.8 0 1.4.5 1.4 1.2 0 1-2.9 1.4-2.9 2.8h3"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13.5a3.5 3.5 0 0 0 5 0l3-3a3.54 3.54 0 0 0-5-5l-1 1"/><path d="M14 10.5a3.5 3.5 0 0 0-5 0l-3 3a3.54 3.54 0 0 0 5 5l1-1"/></symbol>
+    <symbol id="i-quote" viewBox="0 0 24 24"><path d="M7 7h4v4a4 4 0 0 1-4 4zM13 7h4v4a4 4 0 0 1-4 4z"/></symbol>
+    <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><circle cx="8.5" cy="10" r="1.6"/><path d="M4 17l5-5 4 4 3-2.5 4 3.5"/></symbol>
+    <symbol id="i-code" viewBox="0 0 24 24"><path d="M9 7l-5 5 5 5M15 7l5 5-5 5"/></symbol>
+    <symbol id="i-eraser" viewBox="0 0 24 24"><path d="M6 15.5 14.5 7a2 2 0 0 1 2.8 0l2.7 2.7a2 2 0 0 1 0 2.8L12 20H8z"/><path d="M10 20h11"/></symbol>
+    <symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4.5"/><path d="M11.5 11.5 20 3M15.5 7.5 18 10M12.5 10.5 15 13"/></symbol>
+  </defs>
+</svg>
+
+<header id="topbar">
+  <div class="topbar-left">
+    <select id="account-select" aria-label="Account"></select>
+    <span id="account-protocol" class="badge" hidden></span>
+  </div>
+  <div class="view-switch" role="tablist" aria-label="Section">
+    <button data-view="mail" class="view-tab active" role="tab" aria-selected="true">
+      <svg class="icon"><use href="#i-mail"/></svg><span>Mail</span>
+    </button>
+    <button data-view="calendar" class="view-tab" role="tab" aria-selected="false">
+      <svg class="icon"><use href="#i-calendar"/></svg><span>Calendar</span>
+    </button>
+  </div>
+  <div class="topbar-search" id="topbar-search">
+    <div class="search-field">
+      <svg class="icon"><use href="#i-search"/></svg>
+      <input id="search-input" type="search" placeholder="Search mail" autocomplete="off">
+    </div>
+  </div>
+  <div class="topbar-title" id="view-title">Mail</div>
+  <div class="topbar-actions">
+    <span id="sync-status" class="sync" title="Calendar sync status"></span>
+    <button id="settings-btn" class="icon-btn" title="Settings"><svg class="icon"><use href="#i-sliders"/></svg></button>
+    <button id="refresh-btn" class="icon-btn" title="Refresh"><svg class="icon"><use href="#i-refresh"/></svg></button>
+  </div>
+</header>
+
+<main id="main">
+  <!-- Login -->
+  <section id="view-login" class="view" hidden>
+    <div class="login-wrap">
+      <div class="login-card">
+        <button id="l-back" class="btn small ghost login-back" hidden>
+          <svg class="icon"><use href="#i-back"/></svg>Back to mailbox
+        </button>
+        <div class="login-brand">
+          <div class="login-logo"><svg class="icon"><use href="#i-mail"/></svg></div>
+          <div>
+            <div class="login-title">Outlook Go</div>
+            <div class="login-sub">Sign in to your mailbox and calendar</div>
+          </div>
+        </div>
+
+        <div class="login-tabs">
+          <button id="ltab-ms" class="login-tab active">Microsoft 365 / Outlook</button>
+          <button id="ltab-imap" class="login-tab">IMAP / SMTP</button>
+        </div>
+
+        <div id="lform-ms">
+          <div class="field">
+            <label for="l-email">Email</label>
+            <input id="l-email" type="email" placeholder="you@company.com" autocomplete="username">
+          </div>
+          <div class="field">
+            <label for="l-tenant">Account type</label>
+            <select id="l-tenant">
+              <option value="organizations">Work or school (Microsoft 365)</option>
+              <option value="consumers">Personal (Outlook.com / Hotmail)</option>
+              <option value="common">Both / not sure</option>
+            </select>
+          </div>
+          <details class="extra">
+            <summary>Advanced</summary>
+            <div class="field">
+              <label for="l-cloud">Authority (sovereign cloud or custom)</label>
+              <input id="l-cloud" type="text" placeholder="public (default) · us · cn · de · https://…">
+            </div>
+            <div class="field">
+              <label for="l-client">Sign-in app (client ID)</label>
+              <select id="l-client">
+                <option value="">Automatic (Microsoft Graph CLI)</option>
+                <option value="outlook">Outlook Mobile app — use if your company requires approval</option>
+                <option value="office">Microsoft Office</option>
+                <option value="custom">Custom app registration…</option>
+              </select>
+            </div>
+            <div class="field" id="l-client-custom-field" hidden>
+              <label for="l-clientid">Custom client ID</label>
+              <input id="l-clientid" type="text" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx">
+            </div>
+          </details>
+          <div class="login-actions">
+            <button id="l-app" class="btn primary"><svg class="icon"><use href="#i-key"/></svg>Sign in like the mobile app</button>
+            <button id="l-pkce" class="btn ghost"><svg class="icon"><use href="#i-external"/></svg>Sign in with browser</button>
+            <button id="l-device" class="btn ghost"><svg class="icon"><use href="#i-code"/></svg>Use a code</button>
+          </div>
+
+          <div id="l-app-panel" class="login-panel" hidden>
+            <p>The Microsoft sign-in page opens <b>inside this window</b> and returns here automatically — the
+              same way the Outlook mobile app signs in.</p>
+            <div class="login-row">
+              <a id="l-app-open" class="btn small" href="#" target="_blank" rel="noreferrer">Open the sign-in page</a>
+              <span id="l-app-status" class="login-status"><span class="spinner small"></span>Waiting for sign-in…</span>
+            </div>
+            <div id="l-app-paste" hidden>
+              <p class="muted">If your browser could not hand the sign-in back automatically, paste the
+                <code>msauth://…</code> address here:</p>
+              <div class="login-row">
+                <input id="l-app-url" type="text" placeholder="msauth://com.microsoft.office.outlook/…?code=…">
+                <button id="l-app-finish" class="btn small primary">Finish sign-in</button>
+              </div>
+            </div>
+            <button id="l-cancel-app" class="btn small ghost">Cancel</button>
+          </div>
+
+          <div id="l-device-panel" class="login-panel" hidden>
+            <p>On any device, open
+              <a id="l-verify" href="#" target="_blank" rel="noreferrer">the sign-in page</a>
+              and enter this code:</p>
+            <div id="l-code" class="device-code">————</div>
+            <div class="login-row">
+              <button id="l-copy" class="btn small"><svg class="icon"><use href="#i-check"/></svg>Copy code</button>
+              <span id="l-device-status" class="login-status"><span class="spinner small"></span>Waiting for sign-in…</span>
+            </div>
+            <div class="consent-hint">If Microsoft says <b>“Approval required”</b> after you enter the code, your
+              organization has not approved this sign-in app — cancel, switch <b>Sign-in app</b> to
+              <b>“Outlook Mobile app”</b> under Advanced, and try again.</div>
+            <button id="l-cancel" class="btn small ghost">Cancel</button>
+          </div>
+
+          <div id="l-pkce-panel" class="login-panel" hidden>
+            <p>Complete the sign-in in the browser window that just opened.</p>
+            <div class="login-row">
+              <a id="l-reopen" class="btn small" href="#" target="_blank" rel="noreferrer"><svg class="icon"><use href="#i-external"/></svg>Reopen sign-in page</a>
+              <span id="l-pkce-status" class="login-status"><span class="spinner small"></span>Waiting for sign-in…</span>
+            </div>
+            <div class="consent-hint">If Microsoft says <b>“Approval required”</b>, your organization has not
+              approved this sign-in app — cancel, switch <b>Sign-in app</b> to <b>“Outlook Mobile app”</b>
+              under Advanced, and try again.</div>
+            <button id="l-cancel-pkce" class="btn small ghost">Cancel</button>
+          </div>
+        </div>
+
+        <div id="lform-imap" hidden>
+          <div class="field">
+            <label for="li-provider">Provider</label>
+            <select id="li-provider">
+              <option value="">Custom / other</option>
+            </select>
+          </div>
+          <div class="field-row">
+            <div class="field"><label for="li-imap-host">IMAP host</label><input id="li-imap-host" type="text" placeholder="imap.example.com"></div>
+            <div class="field"><label for="li-imap-port">Port</label><input id="li-imap-port" type="number" value="993"></div>
+          </div>
+          <div class="field-row">
+            <div class="field"><label for="li-smtp-host">SMTP host</label><input id="li-smtp-host" type="text" placeholder="smtp.example.com"></div>
+            <div class="field"><label for="li-smtp-port">Port</label><input id="li-smtp-port" type="number" value="465"></div>
+          </div>
+          <div class="field"><label for="li-email">Email</label><input id="li-email" type="email" autocomplete="username"></div>
+          <div class="field"><label for="li-username">Username (if different from email)</label><input id="li-username" type="text"></div>
+          <div class="field"><label for="li-password">Password / app password</label><input id="li-password" type="password" autocomplete="current-password"></div>
+          <div class="field">
+            <label for="li-tls">Encryption</label>
+            <select id="li-tls">
+              <option value="implicit">Implicit TLS (993 / 465)</option>
+              <option value="starttls">STARTTLS (143 / 587)</option>
+            </select>
+          </div>
+          <div class="login-actions"><button id="li-submit" class="btn primary"><svg class="icon"><use href="#i-logout"/></svg>Sign in</button></div>
+          <div id="li-status" class="login-status"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Mail -->
+  <section id="view-mail" class="view">
+    <div class="mail-toolbar">
+      <div id="folder-chips" class="chips" role="tablist"></div>
+      <label class="toggle" title="Only unread">
+        <input id="unread-toggle" type="checkbox">
+        <span class="toggle-track"><span class="toggle-thumb"></span></span>
+        <span class="toggle-label">Unread</span>
+      </label>
+    </div>
+    <div id="message-list" class="list" role="list"></div>
+    <div id="list-loading" class="list-loading" hidden><span class="spinner small"></span>Loading more…</div>
+    <div id="mail-empty" class="empty" hidden>
+      <div class="empty-icon"><svg class="icon"><use href="#i-inbox"/></svg></div>
+      <div class="empty-title">Nothing here</div>
+      <div class="empty-sub">No messages match the current filter.</div>
+    </div>
+    <div id="mail-loading" class="loading" hidden><div class="spinner"></div></div>
+  </section>
+
+  <!-- Calendar -->
+  <section id="view-calendar" class="view" hidden>
+    <div class="cal-toolbar">
+      <button id="cal-prev" class="icon-btn" title="Previous"><svg class="icon"><use href="#i-chevron-left"/></svg></button>
+      <div id="cal-title" class="cal-title"></div>
+      <button id="cal-next" class="icon-btn" title="Next"><svg class="icon"><use href="#i-chevron-right"/></svg></button>
+      <button id="cal-today" class="pill-btn">Today</button>
+      <div class="seg" role="tablist" aria-label="Calendar view">
+        <button id="cal-view-month" class="seg-btn active" role="tab" aria-selected="true">Month</button>
+        <button id="cal-view-week" class="seg-btn" role="tab" aria-selected="false">Week</button>
+      </div>
+      <span class="spacer"></span>
+      <button id="new-event-btn" class="pill-btn primary"><svg class="icon"><use href="#i-plus"/></svg>New event</button>
+    </div>
+    <div id="cal-status" class="cal-status" hidden></div>
+    <div id="cal-grid" class="cal-grid"></div>
+    <div id="cal-week" class="cal-week" hidden></div>
+    <div id="cal-popover" class="cal-popover" hidden></div>
+    <div class="agenda">
+      <div id="agenda-title" class="agenda-title"></div>
+      <div id="agenda-list" class="list"></div>
+      <div id="agenda-empty" class="empty" hidden>
+        <div class="empty-icon"><svg class="icon"><use href="#i-calendar-empty"/></svg></div>
+        <div class="empty-title">No events</div>
+        <div class="empty-sub">Select a day or create a new event.</div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<button id="compose-fab" class="fab" title="New message"><svg class="icon"><use href="#i-compose"/></svg></button>
+
+
+<div id="overlay" class="overlay" hidden>
+  <div class="overlay-backdrop"></div>
+  <div id="overlay-card" class="overlay-card" role="dialog" aria-modal="true"></div>
+</div>
+
+<div id="toast" class="toast" hidden></div>
+
+<script src="/app.js"></script>
+</body>
+</html>

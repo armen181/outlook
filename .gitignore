@@ -1,0 +1,19 @@
+# build artifacts
+/outlookgo
+/outlookgo-desktop
+/dist/
+*.test
+*.out
+
+# local configuration and secrets
+*.local.json
+config.local.json
+
+# editor / OS noise
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# agent workspace state
+.commandcode/

@@ -1,0 +1,55 @@
+# golangci-lint configuration for outlookgo.
+#
+# Mirrors the linters used in the eventplane repository. Fix the code rather
+# than disabling a linter.
+run:
+  timeout: 5m
+
+linters:
+  enable:
+    - errcheck
+    - govet
+    - staticcheck
+    - revive
+    - gocyclo
+    - dupl
+    - lll
+    - misspell
+    - nakedret
+    - prealloc
+    - unconvert
+    - unparam
+    - unused
+    - ineffassign
+    - goconst
+    - copyloopvar
+
+linters-settings:
+  dupl:
+    threshold: 150
+  gocyclo:
+    min-complexity: 20
+  lll:
+    line-length: 140
+    tab-width: 1
+  revive:
+    rules:
+      - name: package-comments
+      - name: exported
+      - name: error-strings
+      - name: error-naming
+      - name: indent-error-flow
+      - name: var-naming
+
+issues:
+  exclude-rules:
+    # Tests may repeat setup and use longer literals.
+    - path: _test\.go
+      linters:
+        - dupl
+        - lll
+        - goconst
+    # Cgo preamble strings and the embedded UI assets are not Go style targets.
+    - path: internal/webview/
+      linters:
+        - lll

@@ -48,11 +48,8 @@ check: fmt-check vet test ## Run the gates: formatting, vet, tests
 install: ## Install the CLI to $(go env GOPATH)/bin
 	go install -trimpath -ldflags "$(LDFLAGS)" ./cmd/outlookgo
 
-dist: build build-desktop ## Build versioned tarballs in dist/
-	mkdir -p dist
-	tar -czf dist/$(BINARY)-$(VERSION)-linux-amd64.tar.gz $(BINARY) scripts/install.sh README.md LICENSE
-	tar -czf dist/$(DESKTOP)-$(VERSION)-linux-amd64.tar.gz $(DESKTOP) scripts/install.sh README.md LICENSE
-	@echo "created:" && ls -1 dist
+dist: ## Build the release archives for Linux, Windows and macOS in dist/
+	./scripts/package.sh $(VERSION)
 
 clean: ## Remove build artifacts
 	rm -f $(BINARY) $(DESKTOP)

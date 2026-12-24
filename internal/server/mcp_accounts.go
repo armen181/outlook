@@ -59,7 +59,9 @@ func (t *mcpTools) Folders(ctx context.Context, account string) ([]mcp.FolderInf
 	return out, nil
 }
 
-func (t *mcpTools) ListMessages(ctx context.Context, account, folder, query string, unreadOnly bool, limit int, cursor string) (*mcp.MessagePage, error) {
+func (t *mcpTools) ListMessages(
+	ctx context.Context, account, folder, query string, unreadOnly bool, limit int, cursor string,
+) (*mcp.MessagePage, error) {
 	acct, err := t.account(account)
 	if err != nil {
 		return nil, err
@@ -75,19 +77,19 @@ func (t *mcpTools) ListMessages(ctx context.Context, account, folder, query stri
 	page := &mcp.MessagePage{Folder: folder, Next: next}
 	for _, m := range msgs {
 		page.Messages = append(page.Messages, mcp.MessageInfo{
-			ID: m.ID, From: m.From, FromName: m.FromName, Subject: m.Subject, Date: m.Date,
+			ID: m.ID, From: m.From, FromName: m.FromName, To: m.To, Subject: m.Subject, Date: m.Date,
 			Read: m.Read, HasAttachments: m.HasAttachments, Preview: m.Preview,
 		})
 	}
 	return page, nil
 }
 
-func (t *mcpTools) GetMessage(ctx context.Context, account, id string) (*mcp.MessageInfo, error) {
+func (t *mcpTools) GetMessage(ctx context.Context, account, folder, id string) (*mcp.MessageInfo, error) {
 	acct, err := t.account(account)
 	if err != nil {
 		return nil, err
 	}
-	detail, err := t.s.messageDetail(ctx, acct, id)
+	detail, err := t.s.messageDetail(ctx, acct, folder, id, false)
 	if err != nil {
 		return nil, err
 	}
@@ -111,7 +113,7 @@ func (t *mcpTools) ListEvents(ctx context.Context, account string, from, to time
 	if !isGraph(acct) {
 		return nil, fmt.Errorf("the calendar is available for Microsoft 365 / Outlook.com accounts")
 	}
-	events, _, err := t.s.fetchCalendarRange(ctx, acct, from, to, true)
+	events, err := t.s.calendarEvents(ctx, acct, from, to)
 	if err != nil {
 		return nil, err
 	}

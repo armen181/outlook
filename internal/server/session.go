@@ -32,13 +32,7 @@ func (s *Server) SessionToken() string { return s.token }
 func (s *Server) secure(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("X-Content-Type-Options", "nosniff")
-		h.Set("Referrer-Policy", "no-referrer")
-		h.Set("X-Frame-Options", "DENY")
-		h.Set("Content-Security-Policy",
-			"default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "+
-				"script-src 'self'; connect-src 'self'; frame-src 'self' about: data: blob:; "+
-				"base-uri 'none'; form-action 'none'")
+		setSecurityHeaders(h)
 
 		// DNS-rebinding / remote-access guard: only loopback hosts unless the
 		// operator explicitly bound the server elsewhere.
@@ -112,4 +106,17 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 		"loggedIn": loggedIn,
 		"platform": runtime.GOOS,
 	})
+}
+
+// setSecurityHeaders applies the same rules to the web app and the desktop
+// window. Remote pictures are allowed here because message frames inherit this
+// policy; each frame blocks them itself unless the user asks for them.
+func setSecurityHeaders(h http.Header) {
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("Content-Security-Policy",
+		"default-src 'self'; img-src 'self' data: https: http:; style-src 'self' 'unsafe-inline'; "+
+			"script-src 'self'; connect-src 'self'; frame-src 'self' about: data: blob:; "+
+			"base-uri 'none'; form-action 'none'")
 }

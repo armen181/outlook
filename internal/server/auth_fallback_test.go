@@ -105,7 +105,7 @@ func TestAuthPKCEConsentFallbackSucceedsAndRemembers(t *testing.T) {
 
 	// The user completes sign-in on the fallback identity.
 	rec = callback(t, s, "code=AUTHCODE&state="+url.QueryEscape(fallbackURL.Query().Get("state")))
-	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/?login=complete" {
+	if rec.Code != http.StatusFound || !strings.HasPrefix(rec.Header().Get("Location"), "/?login=complete&account=") {
 		t.Fatalf("completion: code=%d location=%q", rec.Code, rec.Header().Get("Location"))
 	}
 	_, status := doJSON(t, h, "GET", "/api/auth/device/status?id="+sessionID, nil)

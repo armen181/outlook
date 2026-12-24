@@ -47,10 +47,10 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	mcp.SetWriteEnabled(settings.MCP.AllowWrite)
 	server := mcp.New(&mcpTools{s: s, max: settings.MCP.MaxResults}, Version, func(format string, args ...any) {
 		log.Printf("mcp %s: "+format, append([]any{remotePeer(r)}, args...)...)
 	})
+	server.AllowWrite = settings.MCP.AllowWrite
 	res := server.HandleMessage(r.Context(), body, r.Header)
 
 	if res.Body == nil { // notification

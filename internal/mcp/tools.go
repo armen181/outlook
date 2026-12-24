@@ -8,6 +8,7 @@ import (
 
 // ---- data the tools expose ----
 
+// AccountInfo describes a configured account, without credentials.
 type AccountInfo struct {
 	Name     string `json:"name"`
 	Email    string `json:"email"`
@@ -15,6 +16,7 @@ type AccountInfo struct {
 	Default  bool   `json:"default,omitempty"`
 }
 
+// FolderInfo describes a mail folder.
 type FolderInfo struct {
 	ID     string `json:"id"`
 	Name   string `json:"name"`
@@ -22,6 +24,7 @@ type FolderInfo struct {
 	Total  int    `json:"totalCount"`
 }
 
+// MessageInfo describes a message; the bodies are only set when one message is read.
 type MessageInfo struct {
 	ID             string           `json:"id"`
 	From           string           `json:"from"`
@@ -39,12 +42,14 @@ type MessageInfo struct {
 	Attachments    []AttachmentInfo `json:"attachments,omitempty"`
 }
 
+// AttachmentInfo describes an attachment without its content.
 type AttachmentInfo struct {
 	Name        string `json:"name"`
 	ContentType string `json:"contentType,omitempty"`
 	Size        int64  `json:"size,omitempty"`
 }
 
+// MessagePage is one page of a listing; Next is the cursor of the following page.
 type MessagePage struct {
 	Messages []MessageInfo `json:"messages"`
 	Next     string        `json:"next,omitempty"`
@@ -52,6 +57,7 @@ type MessagePage struct {
 	Cached   bool          `json:"cached,omitempty"`
 }
 
+// EventInfo describes a calendar event.
 type EventInfo struct {
 	ID         string   `json:"id"`
 	Subject    string   `json:"subject"`
@@ -66,6 +72,7 @@ type EventInfo struct {
 	Preview    string   `json:"preview,omitempty"`
 }
 
+// SendRequest describes a message to send.
 type SendRequest struct {
 	Account    string   `json:"account"`
 	To         []string `json:"to"`
@@ -81,7 +88,7 @@ type Tools interface {
 	Accounts(ctx context.Context) ([]AccountInfo, error)
 	Folders(ctx context.Context, account string) ([]FolderInfo, error)
 	ListMessages(ctx context.Context, account, folder, query string, unreadOnly bool, limit int, cursor string) (*MessagePage, error)
-	GetMessage(ctx context.Context, account, id string) (*MessageInfo, error)
+	GetMessage(ctx context.Context, account, folder, id string) (*MessageInfo, error)
 	ListEvents(ctx context.Context, account string, from, to time.Time, limit int) ([]EventInfo, error)
 	GetEvent(ctx context.Context, account, id string) (*EventInfo, error)
 

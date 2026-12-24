@@ -90,7 +90,9 @@ func mcpToolNames(allowWrite bool) []string {
 
 // mcpEndpoint is the full URL agents connect to.
 func (s *Server) mcpEndpoint() string {
+	s.cfgMu.RLock()
 	addr := s.listenAddr
+	s.cfgMu.RUnlock()
 	if addr == "" {
 		addr = "127.0.0.1:8484"
 	}
@@ -105,10 +107,10 @@ func (s *Server) MCPStdio(ctx context.Context, in io.Reader, out io.Writer, allo
 	if !settings.MCP.Enabled && !force {
 		return fmt.Errorf("AI access is disabled — enable it in the app (Settings → AI access) or pass --force")
 	}
-	mcp.SetWriteEnabled(allowWrite)
 	server := mcp.New(&mcpTools{s: s, max: settings.MCP.MaxResults}, Version, func(format string, args ...any) {
 		log.Printf("mcp(stdio): "+format, args...)
 	})
+	server.AllowWrite = allowWrite
 
 	scanner := bufio.NewScanner(in)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)

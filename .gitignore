@@ -1,6 +1,7 @@
 # build artifacts
 /outlookgo
 /outlookgo-desktop
+/*.old
 /dist/
 *.test
 *.out

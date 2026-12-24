@@ -6,6 +6,7 @@ import (
 	"outlookgo/internal/config"
 	"outlookgo/internal/graph"
 	"outlookgo/internal/imapmail"
+	"outlookgo/internal/mailhtml"
 	"strconv"
 	"strings"
 	"time"
@@ -70,7 +71,7 @@ func cmdRead(args []string) error {
 			case *htmlOut:
 				fmt.Println(body)
 			case msg.Body.IsHTML():
-				fmt.Println(stripHTML(body))
+				fmt.Println(mailhtml.Text(body))
 			default:
 				fmt.Println(body)
 			}
@@ -118,25 +119,8 @@ func cmdRead(args []string) error {
 	switch {
 	case *htmlOut && msg.HTML != "":
 		fmt.Println(msg.HTML)
-	case msg.Text != "":
-		fmt.Println(msg.Text)
-	case msg.HTML != "":
-		fmt.Println(stripHTML(msg.HTML))
+	default:
+		fmt.Println(msg.PlainText())
 	}
 	return nil
-}
-func stripHTML(s string) string {
-	var b strings.Builder
-	inTag := false
-	for _, r := range s {
-		switch {
-		case r == '<':
-			inTag = true
-		case r == '>':
-			inTag = false
-		case !inTag:
-			b.WriteRune(r)
-		}
-	}
-	return strings.TrimSpace(b.String())
 }

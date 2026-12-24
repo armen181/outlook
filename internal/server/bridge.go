@@ -6,9 +6,16 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
+	"outlookgo/internal/config"
+	"runtime/debug"
 	"strings"
 )
+
+// In-process access to the app's own handlers: the desktop window and its
+// background components (mail watcher, tray actions) call these instead of
+// talking to themselves over HTTP.
 
 // internalRecorder captures a handler response without a network socket.
 type internalRecorder struct {
@@ -17,37 +24,72 @@ type internalRecorder struct {
 	body   bytes.Buffer
 }
 
-func newInternalRecorder() *internalRecorder {
-	return &internalRecorder{status: http.StatusOK, header: http.Header{}}
-}
-
 func (r *internalRecorder) Header() http.Header         { return r.header }
 func (r *internalRecorder) WriteHeader(code int)        { r.status = code }
 func (r *internalRecorder) Write(b []byte) (int, error) { return r.body.Write(b) }
 
-// In-process access to the app's own handlers: the desktop shell's background
-// components (mail watcher, tray actions) call these instead of talking to
-// themselves over HTTP.
-
-// InternalGet runs a GET against the app handler in-process (no socket) and
-// decodes the JSON body. Used by the desktop shell's background watcher.
-func (s *Server) InternalGet(ctx context.Context, path string, out any) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1"+path, nil)
+// serveInternal answers one request in-process. The session token is attached
+// here: only this process can get this far.
+func (s *Server) serveInternal(ctx context.Context, h http.Handler, method, path string, body []byte) (rec *internalRecorder, err error) {
+	rec = &internalRecorder{status: http.StatusOK, header: http.Header{}}
+	var reader io.Reader
+	if body != nil {
+		reader = bytes.NewReader(body)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "http://127.0.0.1"+path, reader)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	req.Host = "127.0.0.1"
 	req.RemoteAddr = "127.0.0.1:0"
 	req.Header.Set("X-Auth-Token", s.token)
-	rec := newInternalRecorder()
-	s.Handler().ServeHTTP(rec, req)
-	if rec.status != http.StatusOK {
-		return fmt.Errorf("%s: HTTP %d", path, rec.status)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	// net/http recovers panics of its handlers; without a socket that is up to
+	// us, or one bad message would end the whole application.
+	defer func() {
+		if p := recover(); p != nil {
+			if p != http.ErrAbortHandler {
+				log.Printf("panic serving %s %s: %v\n%s", method, req.URL.Path, p, debug.Stack())
+			}
+			rec, err = nil, fmt.Errorf("internal error while serving %s", req.URL.Path)
+		}
+	}()
+	h.ServeHTTP(rec, req)
+	return rec, nil
+}
+
+func (s *Server) callInternal(ctx context.Context, method, path string, payload, out any) error {
+	var body []byte
+	if payload != nil {
+		var err error
+		if body, err = json.Marshal(payload); err != nil {
+			return err
+		}
+	}
+	rec, err := s.serveInternal(ctx, s.Handler(), method, path, body)
+	if err != nil {
+		return err
+	}
+	if rec.status != http.StatusOK && rec.status != http.StatusAccepted {
+		return fmt.Errorf("%s: HTTP %d: %s", path, rec.status, strings.TrimSpace(rec.body.String()))
 	}
 	if out == nil {
 		return nil
 	}
 	return json.Unmarshal(rec.body.Bytes(), out)
+}
+
+// InternalGet runs a GET against the app handler in-process (no socket) and
+// decodes the JSON body.
+func (s *Server) InternalGet(ctx context.Context, path string, out any) error {
+	return s.callInternal(ctx, http.MethodGet, path, nil, out)
+}
+
+// InternalPost runs a POST against the app handler in-process (no socket).
+func (s *Server) InternalPost(ctx context.Context, path string, payload any, out any) error {
+	return s.callInternal(ctx, http.MethodPost, path, payload, out)
 }
 
 // MCPHandler serves only the MCP endpoint (no UI, no other API) so the
@@ -66,97 +108,32 @@ func (s *Server) SetMCPAddr(addr string) {
 	s.cfgMu.Unlock()
 }
 
-// SetMCPToggle installs a callback fired when AI access is switched on/off.
-func (s *Server) SetMCPToggle(fn func(enabled bool)) {
-	s.mcpToggle = fn
-}
+// OnSettingsChange installs a callback that runs after settings were saved,
+// before the request is answered.
+func (s *Server) OnSettingsChange(fn func(old, now config.Settings)) { s.settingsHook = fn }
 
-// InternalPost runs a POST against the app handler in-process (no socket).
-func (s *Server) InternalPost(ctx context.Context, path string, payload any, out any) error {
-	var body io.Reader
-	if payload != nil {
-		raw, err := json.Marshal(payload)
-		if err != nil {
-			return err
-		}
-		body = bytes.NewReader(raw)
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://127.0.0.1"+path, body)
-	if err != nil {
-		return err
-	}
-	req.Host = "127.0.0.1"
-	req.RemoteAddr = "127.0.0.1:0"
-	req.Header.Set("X-Auth-Token", s.token)
-	if payload != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	rec := newInternalRecorder()
-	s.Handler().ServeHTTP(rec, req)
-	if rec.status != http.StatusOK && rec.status != http.StatusAccepted {
-		return fmt.Errorf("%s: HTTP %d: %s", path, rec.status, strings.TrimSpace(rec.body.String()))
-	}
-	if out == nil {
-		return nil
-	}
-	return json.Unmarshal(rec.body.Bytes(), out)
-}
+// Settings returns the effective settings.
+func (s *Server) Settings() config.Settings { return s.settingsSnapshot() }
 
-// InternalGetRaw runs a GET in-process and returns the raw body plus its
-// content type (used by the native UI for attachment downloads).
-func (s *Server) InternalGetRaw(ctx context.Context, path string) ([]byte, string, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://127.0.0.1"+path, nil)
-	if err != nil {
-		return nil, "", err
+// AccountRefs lists the configured accounts (email addresses) and tells which
+// of them have a calendar.
+func (s *Server) AccountRefs() (emails []string, hasCalendar map[string]bool) {
+	hasCalendar = map[string]bool{}
+	for _, a := range s.accountSnapshot() {
+		emails = append(emails, a.Email)
+		hasCalendar[a.Email] = isGraph(&a)
 	}
-	req.Host = "127.0.0.1"
-	req.RemoteAddr = "127.0.0.1:0"
-	req.Header.Set("X-Auth-Token", s.token)
-	rec := newInternalRecorder()
-	s.Handler().ServeHTTP(rec, req)
-	if rec.status != http.StatusOK {
-		return nil, "", fmt.Errorf("%s: HTTP %d", path, rec.status)
-	}
-	return rec.body.Bytes(), rec.header.Get("Content-Type"), nil
-}
-
-// InternalDo performs an in-process request with an arbitrary method.
-func (s *Server) InternalDo(ctx context.Context, method, path string, payload any, out any) error {
-	var body io.Reader
-	if payload != nil {
-		raw, err := json.Marshal(payload)
-		if err != nil {
-			return err
-		}
-		body = bytes.NewReader(raw)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, "http://127.0.0.1"+path, body)
-	if err != nil {
-		return err
-	}
-	req.Host = "127.0.0.1"
-	req.RemoteAddr = "127.0.0.1:0"
-	req.Header.Set("X-Auth-Token", s.token)
-	if payload != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	rec := newInternalRecorder()
-	s.Handler().ServeHTTP(rec, req)
-	if rec.status != http.StatusOK && rec.status != http.StatusAccepted {
-		return fmt.Errorf("%s: HTTP %d: %s", path, rec.status, strings.TrimSpace(rec.body.String()))
-	}
-	if out == nil {
-		return nil
-	}
-	return json.Unmarshal(rec.body.Bytes(), out)
+	return emails, hasCalendar
 }
 
 // SchemeHandler answers outlookgo:// requests from the desktop window: the
 // UI and its API are served in-process, so no HTTP socket is opened at all.
 // URIs look like outlookgo://app/index.html or outlookgo://app/api/… .
-func (s *Server) SchemeHandler(ctx context.Context) func(method, uri string, body []byte, finish func(status int, mime string, body []byte)) {
-	static := s.assetHandler()
-	return func(method, uri string, body []byte, finish func(int, string, []byte)) {
+func (s *Server) SchemeHandler(
+	ctx context.Context,
+) func(method, uri string, body []byte, finish func(status int, header http.Header, body []byte)) {
+	api, static := s.Handler(), s.assetHandler()
+	return func(method, uri string, body []byte, finish func(int, http.Header, []byte)) {
 		path := uri
 		if i := strings.Index(path, "://"); i >= 0 {
 			path = path[i+3:]
@@ -166,55 +143,27 @@ func (s *Server) SchemeHandler(ctx context.Context) func(method, uri string, bod
 				path = "/"
 			}
 		}
-		// The query string matters for API calls (search, filters, paging); only
-		// static asset lookups ignore it.
-		fullPath := path
-		if q := strings.Index(path, "?"); q >= 0 {
-			path = path[:q]
+		handler := static
+		if strings.HasPrefix(path, "/api/") {
+			handler = api
 		}
-		if path == "" || path == "/" {
-			path = "/index.html"
-		}
-
-		var reader io.Reader
-		if body != nil {
-			reader = bytes.NewReader(body)
-		}
-		req, err := http.NewRequestWithContext(ctx, method, "http://127.0.0.1"+fullPath, reader)
+		rec, err := s.serveInternal(ctx, handler, method, path, body)
 		if err != nil {
-			finish(http.StatusBadRequest, "text/plain", []byte(err.Error()))
+			message, _ := json.Marshal(map[string]string{"error": err.Error()})
+			finish(http.StatusInternalServerError, http.Header{"Content-Type": {"application/json"}}, message)
 			return
 		}
-		req.Host = "127.0.0.1"
-		req.RemoteAddr = "127.0.0.1:0"
-		if body != nil {
-			req.Header.Set("Content-Type", "application/json")
+		if rec.header.Get("Content-Type") == "" {
+			rec.header.Set("Content-Type", "application/octet-stream")
 		}
-		// Only this window can issue outlookgo:// requests, so the session
-		// token is attached here instead of trusting the page (which still
-		// bootstraps and sends its own for the HTTP transport).
-		req.Header.Set("X-Auth-Token", s.token)
-
-		rec := newInternalRecorder()
-		if strings.HasPrefix(path, "/api/") || path == "/mcp" {
-			s.Handler().ServeHTTP(rec, req)
-		} else {
-			staticReq := req.Clone(ctx)
-			staticReq.URL.Path = path
-			staticReq.URL.RawQuery = ""
-			static.ServeHTTP(rec, staticReq)
-		}
-		contentType := rec.header.Get("Content-Type")
-		if contentType == "" {
-			contentType = "application/octet-stream"
-		}
-		finish(rec.status, contentType, rec.body.Bytes())
+		finish(rec.status, rec.header, rec.body.Bytes())
 	}
 }
 
 // assetHandler serves the embedded UI files (index.html, app.css, app.js).
 func (s *Server) assetHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		setSecurityHeaders(w.Header())
 		name := strings.TrimPrefix(r.URL.Path, "/")
 		if name == "" {
 			name = "index.html"
@@ -224,16 +173,7 @@ func (s *Server) assetHandler() http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		switch {
-		case strings.HasSuffix(name, ".html"):
-			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		case strings.HasSuffix(name, ".css"):
-			w.Header().Set("Content-Type", "text/css; charset=utf-8")
-		case strings.HasSuffix(name, ".js"):
-			w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
-		default:
-			w.Header().Set("Content-Type", "application/octet-stream")
-		}
+		w.Header().Set("Content-Type", assetType(name))
 		_, _ = w.Write(data)
 	})
 }

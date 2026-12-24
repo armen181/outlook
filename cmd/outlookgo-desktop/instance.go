@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -15,6 +16,10 @@ import (
 type instanceLock struct {
 	path string
 	ln   net.Listener
+
+	mu       sync.Mutex
+	activate func()
+	pending  bool // asked to show before the window existed
 }
 
 func lockPath() string {
@@ -63,16 +68,36 @@ func (l *instanceLock) serve() {
 		}
 		go func(c net.Conn) {
 			defer c.Close()
+			_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
 			line, _ := bufio.NewReader(c).ReadString('\n')
-			if strings.TrimSpace(line) == "show" && activateHook != nil {
-				activateHook()
+			if strings.TrimSpace(line) == "show" {
+				l.show()
 			}
 		}(conn)
 	}
 }
 
-// activateHook presents the window; set by main once the webview exists.
-var activateHook func()
+func (l *instanceLock) show() {
+	l.mu.Lock()
+	fn := l.activate
+	l.pending = fn == nil
+	l.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+// OnActivate sets what presents the window when the app is launched again.
+func (l *instanceLock) OnActivate(fn func()) {
+	l.mu.Lock()
+	l.activate = fn
+	pending := l.pending
+	l.pending = false
+	l.mu.Unlock()
+	if pending {
+		fn()
+	}
+}
 
 // notifyExistingInstance tells a running instance to show its window.
 func notifyExistingInstance() bool {

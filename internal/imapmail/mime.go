@@ -3,10 +3,11 @@ package imapmail
 import (
 	"bytes"
 	"fmt"
-	"io"
+	"outlookgo/internal/mailhtml"
 	"strings"
 	"time"
 
+	"github.com/emersion/go-message"
 	gomail "github.com/emersion/go-message/mail"
 )
 
@@ -29,9 +30,11 @@ type OutgoingAttachment struct {
 	Filename    string
 	ContentType string
 	Data        []byte
+	ContentID   string // shown inside the message where the HTML body refers to cid:<id>
 }
 
-// BuildMIME renders the outgoing message as an RFC 5322 MIME document.
+// BuildMIME renders the outgoing message as an RFC 5322 MIME document. Blind
+// copies are validated but not mentioned: everyone receives this document.
 func BuildMIME(msg Outgoing) ([]byte, error) {
 	var buf bytes.Buffer
 	hdr := gomail.Header{}
@@ -57,85 +60,23 @@ func BuildMIME(msg Outgoing) ([]byte, error) {
 		}
 		hdr.SetAddressList("Cc", list)
 	}
-	if len(msg.Bcc) > 0 {
-		list, err := parseAddressList(msg.Bcc)
-		if err != nil {
-			return nil, fmt.Errorf("invalid Bcc: %w", err)
-		}
-		hdr.SetAddressList("Bcc", list)
+	if _, err := parseAddressList(msg.Bcc); err != nil {
+		return nil, fmt.Errorf("invalid Bcc: %w", err)
 	}
-	if msg.InReplyTo != "" {
-		hdr.Set("In-Reply-To", "<"+strings.Trim(msg.InReplyTo, "<>")+">")
-	}
-	if len(msg.References) > 0 {
-		refs := make([]string, 0, len(msg.References))
-		for _, r := range msg.References {
-			if r != "" {
-				refs = append(refs, "<"+strings.Trim(r, "<>")+">")
-			}
-		}
-		hdr.SetMsgIDList("References", refs)
-	}
+	hdr.SetMsgIDList("In-Reply-To", bareIDs(msg.InReplyTo))
+	hdr.SetMsgIDList("References", bareIDs(msg.References...))
 
-	w, err := gomail.CreateWriter(&buf, hdr)
+	hdr.SetContentType("multipart/mixed", nil)
+	w, err := message.CreateWriter(&buf, hdr.Header)
 	if err != nil {
 		return nil, err
 	}
-	iw, err := w.CreateInline()
-	if err != nil {
+	pictures, files := msg.split()
+	if err := writeBody(w, msg, pictures); err != nil {
 		return nil, err
 	}
-	text := msg.TextBody
-	if text == "" && msg.HTMLBody != "" {
-		text = stripHTML(msg.HTMLBody)
-	}
-	if text != "" {
-		th := gomail.InlineHeader{}
-		th.SetContentType("text/plain", map[string]string{"charset": "utf-8"})
-		pw, err := iw.CreatePart(th)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := io.WriteString(pw, text); err != nil {
-			return nil, err
-		}
-		if err := pw.Close(); err != nil {
-			return nil, err
-		}
-	}
-	if msg.HTMLBody != "" {
-		hh := gomail.InlineHeader{}
-		hh.SetContentType("text/html", map[string]string{"charset": "utf-8"})
-		pw, err := iw.CreatePart(hh)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := io.WriteString(pw, msg.HTMLBody); err != nil {
-			return nil, err
-		}
-		if err := pw.Close(); err != nil {
-			return nil, err
-		}
-	}
-	if err := iw.Close(); err != nil {
-		return nil, err
-	}
-	for _, att := range msg.Attachments {
-		ah := gomail.AttachmentHeader{}
-		ct := att.ContentType
-		if ct == "" {
-			ct = "application/octet-stream"
-		}
-		ah.SetContentType(ct, nil)
-		ah.SetFilename(att.Filename)
-		aw, err := w.CreateAttachment(ah)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := aw.Write(att.Data); err != nil {
-			return nil, err
-		}
-		if err := aw.Close(); err != nil {
+	for _, att := range files {
+		if err := writeFile(w, att, "attachment"); err != nil {
 			return nil, err
 		}
 	}
@@ -145,30 +86,113 @@ func BuildMIME(msg Outgoing) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// split separates the pictures the HTML body shows from the other attachments.
+func (msg *Outgoing) split() (pictures, files []OutgoingAttachment) {
+	wanted := mailhtml.PictureIDs(msg.HTMLBody)
+	for _, att := range msg.Attachments {
+		if att.ContentID != "" && wanted[mailhtml.PictureID(att.ContentID)] {
+			pictures = append(pictures, att)
+		} else {
+			files = append(files, att)
+		}
+	}
+	return pictures, files
+}
+
+// writeBody writes the text and HTML versions, together with the pictures the
+// HTML shows.
+func writeBody(w *message.Writer, msg Outgoing, pictures []OutgoingAttachment) error {
+	if len(pictures) > 0 {
+		related, err := createMultipart(w, "multipart/related")
+		if err != nil {
+			return err
+		}
+		if err := writeBody(related, msg, nil); err != nil {
+			return err
+		}
+		for _, att := range pictures {
+			if err := writeFile(related, att, "inline"); err != nil {
+				return err
+			}
+		}
+		return related.Close()
+	}
+	alternative, err := createMultipart(w, "multipart/alternative")
+	if err != nil {
+		return err
+	}
+	text := msg.TextBody
+	if text == "" {
+		text = mailhtml.Text(msg.HTMLBody)
+	}
+	if err := writeText(alternative, "text/plain", text); err != nil {
+		return err
+	}
+	if msg.HTMLBody != "" {
+		if err := writeText(alternative, "text/html", msg.HTMLBody); err != nil {
+			return err
+		}
+	}
+	return alternative.Close()
+}
+
+func createMultipart(w *message.Writer, contentType string) (*message.Writer, error) {
+	h := message.Header{}
+	h.SetContentType(contentType, nil)
+	return w.CreatePart(h)
+}
+
+func writeText(w *message.Writer, contentType, text string) error {
+	h := message.Header{}
+	h.SetContentType(contentType, map[string]string{"charset": "utf-8"})
+	h.Set("Content-Transfer-Encoding", "quoted-printable")
+	return writePart(w, h, []byte(text))
+}
+
+func writeFile(w *message.Writer, att OutgoingAttachment, disposition string) error {
+	ct := att.ContentType
+	if ct == "" {
+		ct = "application/octet-stream"
+	}
+	h := message.Header{}
+	h.SetContentType(ct, nil)
+	h.SetContentDisposition(disposition, map[string]string{"filename": att.Filename})
+	h.Set("Content-Transfer-Encoding", "base64")
+	if att.ContentID != "" {
+		h.Set("Content-Id", "<"+att.ContentID+">")
+	}
+	return writePart(w, h, att.Data)
+}
+
+func writePart(w *message.Writer, h message.Header, data []byte) error {
+	part, err := w.CreatePart(h)
+	if err != nil {
+		return err
+	}
+	if _, err := part.Write(data); err != nil {
+		return err
+	}
+	return part.Close()
+}
+
+func bareIDs(ids ...string) []string {
+	var out []string
+	for _, id := range ids {
+		if id = strings.Trim(id, "<> "); id != "" {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
 func parseAddressList(addrs []string) ([]*gomail.Address, error) {
 	out := make([]*gomail.Address, 0, len(addrs))
 	for _, a := range addrs {
 		parsed, err := gomail.ParseAddress(strings.TrimSpace(a))
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%q is not an email address", a)
 		}
 		out = append(out, parsed)
 	}
 	return out, nil
-}
-
-func stripHTML(s string) string {
-	var b strings.Builder
-	inTag := false
-	for _, r := range s {
-		switch {
-		case r == '<':
-			inTag = true
-		case r == '>':
-			inTag = false
-		case !inTag:
-			b.WriteRune(r)
-		}
-	}
-	return strings.TrimSpace(b.String())
 }

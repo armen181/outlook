@@ -23,6 +23,15 @@ const childEnv = "OG_WEBVIEW_CHILD"
 
 func TestMain(m *testing.M) {
 	if os.Getenv(childEnv) == "1" {
+		if name := os.Getenv("OG_UI"); name != "" {
+			os.Exit(runUIScenario(name))
+		}
+		if os.Getenv("OG_LIFECYCLE") == "1" {
+			os.Exit(runLifecycleScenario())
+		}
+		if os.Getenv("OG_BRIDGE") == "1" {
+			os.Exit(runBridgeScenario())
+		}
 		if os.Getenv("OG_APP_WINDOW") == "1" {
 			os.Exit(runAppWindowScenario())
 		}
@@ -41,7 +50,7 @@ func runGTKScenario() int {
 		fmt.Fprintln(os.Stderr, "missing OG_PAGE_URL/OG_BROWSER_LOG")
 		return 2
 	}
-	w := New("webview-test", 320, 200, false)
+	w := New("webview-test", 320, 200, Options{})
 	defer w.Destroy()
 	w.SetAppOrigin(pageURL)
 	if captureFile := os.Getenv("OG_CAPTURE_LOG"); captureFile != "" {

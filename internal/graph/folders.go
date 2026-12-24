@@ -30,7 +30,7 @@ type User struct {
 // ListFolders returns all mail folders (top-level plus nested children).
 func (c *Client) ListFolders(ctx context.Context) ([]Folder, error) {
 	var out []Folder
-	path := "/me/mailFolders?$top=100&$select=id,displayName,wellKnownName,parentFolderId,childFolderCount,totalItemCount,unreadItemCount"
+	path := "/me/mailFolders?$top=100&$select=id,displayName,parentFolderId,childFolderCount,totalItemCount,unreadItemCount"
 	if c.REST {
 		path = "/me/mailFolders?$top=100"
 	}
@@ -62,6 +62,7 @@ func (c *Client) ListFolders(ctx context.Context) ([]Folder, error) {
 		}
 		path = page.NextLink
 	}
+	c.tagWellKnown(ctx, out)
 	sortFolders(out)
 	return out, nil
 }
@@ -100,7 +101,8 @@ func sortFolders(out []Folder) {
 	})
 }
 func (c *Client) listChildFolders(ctx context.Context, parentID string) ([]Folder, error) {
-	path := "/me/mailFolders/" + url.PathEscape(parentID) + "/childFolders?$top=100&$select=id,displayName,wellKnownName,parentFolderId,childFolderCount,totalItemCount,unreadItemCount"
+	path := "/me/mailFolders/" + url.PathEscape(parentID) + "/childFolders?$top=100" +
+		"&$select=id,displayName,parentFolderId,childFolderCount,totalItemCount,unreadItemCount"
 	if c.REST {
 		path = "/me/mailFolders/" + url.PathEscape(parentID) + "/childFolders?$top=100"
 	}

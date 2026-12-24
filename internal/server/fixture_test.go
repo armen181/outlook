@@ -37,6 +37,7 @@ type graphFixture struct {
 	requests  []recordedRequest
 	calFail   bool
 	eventFail bool
+	fail      string // requests whose path contains this get an error
 }
 
 type recordedRequest struct {
@@ -70,11 +71,30 @@ func (f *graphFixture) setCalFail(v bool) {
 	f.calFail = v
 }
 
+func (f *graphFixture) setFail(part string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.fail = part
+}
+
+// sent returns the recorded requests other than GET.
+func (f *graphFixture) sent() []recordedRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []recordedRequest
+	for _, r := range f.requests {
+		if r.Method != http.MethodGet {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 func (f *graphFixture) handle(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	f.mu.Lock()
 	f.requests = append(f.requests, recordedRequest{Method: r.Method, Path: r.URL.Path, Query: r.URL.RawQuery, Body: body})
-	calFail := f.calFail
+	calFail, fail := f.calFail, f.fail
 	f.mu.Unlock()
 
 	w.Header().Set("Content-Type", "application/json")
@@ -85,7 +105,19 @@ func (f *graphFixture) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if fail != "" && strings.Contains(path, fail) {
+		w.WriteHeader(http.StatusNotFound)
+		io.WriteString(w, `{"error":{"code":"ErrorItemNotFound","message":"simulated failure"}}`)
+		return
+	}
+
 	switch {
+	case path == "/me/messages" && r.Method == http.MethodPost, strings.Contains(path, "/createReply"), strings.HasSuffix(path, "/createForward"):
+		io.WriteString(w, `{"id":"draft1","subject":"RE: Quarterly report","body":{"contentType":"html","content":"<html><body><p>quoted</p></body></html>"}}`)
+	case strings.HasSuffix(path, "/createUploadSession"):
+		io.WriteString(w, `{"uploadUrl":"http://`+r.Host+`/v1.0/upload"}`)
+	case strings.HasSuffix(path, "/send"):
+		w.WriteHeader(http.StatusAccepted)
 	case path == "/me":
 		io.WriteString(w, `{"id":"u1","displayName":"Alice","mail":"alice@example.com"}`)
 	case path == "/me/mailFolders":

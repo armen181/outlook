@@ -15,9 +15,10 @@ import (
 // Client is a mail API client. In REST mode it targets the legacy Outlook
 // REST v2 API (PascalCase payloads) instead of Microsoft Graph.
 type Client struct {
-	hc   *http.Client
-	Base string
-	REST bool
+	hc      *http.Client
+	mailbox string // account key, scopes process-wide caches
+	Base    string
+	REST    bool
 }
 
 // NewClient builds a client for an account using stored OAuth tokens; the

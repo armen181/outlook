@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapserver"
@@ -20,8 +21,11 @@ import (
 
 var cliTestCert tls.Certificate
 
-// TestMain installs a trusted self-signed certificate for the IMAP CLI tests.
+// TestMain installs a trusted self-signed certificate for the IMAP CLI tests
+// and a time zone in which mistakes with dates are visible: local midnight is
+// not midnight in UTC.
 func TestMain(m *testing.M) {
+	time.Local = time.FixedZone("test", -5*3600)
 	dir, err := os.MkdirTemp("", "outlookgo-cli-cert")
 	if err != nil {
 		panic(err)
@@ -154,6 +158,29 @@ func TestIMAPCLIEndToEnd(t *testing.T) {
 		out, err := captureStdout(t, func() error { return cmdList(nil) })
 		if err != nil || !strings.Contains(out, "CLI IMAP test") || !strings.Contains(out, "bob@example.com") {
 			t.Fatalf("out=%q err=%v", out, err)
+		}
+	})
+
+	t.Run("list unread", func(t *testing.T) {
+		list := func() string {
+			out, err := captureStdout(t, func() error { return cmdList([]string{"--unread"}) })
+			if err != nil {
+				t.Fatal(err)
+			}
+			return out
+		}
+		if out := list(); !strings.Contains(out, "CLI IMAP test") {
+			t.Fatalf("the unread message is missing: %q", out)
+		}
+		mark := func(args ...string) {
+			if _, err := captureStdout(t, func() error { return cmdMark(args) }); err != nil {
+				t.Fatal(err)
+			}
+		}
+		mark("1")
+		defer mark("1", "--unread")
+		if out := list(); strings.Contains(out, "CLI IMAP test") {
+			t.Errorf("--unread lists a message that was read: %q", out)
 		}
 	})
 

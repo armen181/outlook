@@ -21,12 +21,13 @@ import (
 // answered in the legacy initialize style.
 const (
 	Version2026  = "2026-07-28"
+	Version2025C = "2025-11-25"
 	Version2025B = "2025-06-18"
 	Version2025A = "2025-03-26"
 )
 
 // SupportedVersions is advertised during version negotiation.
-var SupportedVersions = []string{Version2026, Version2025B, Version2025A}
+var SupportedVersions = []string{Version2026, Version2025C, Version2025B, Version2025A}
 
 // JSON-RPC error codes, including the MCP-specific range.
 const (
@@ -68,6 +69,8 @@ type Server struct {
 	Tools   Tools
 	Version string // outlookgo version, reported in serverInfo
 	Logf    func(format string, args ...any)
+	// AllowWrite exposes the tools that change the mailbox (default: read-only).
+	AllowWrite bool
 }
 
 // New builds a server around a tools implementation.
@@ -111,7 +114,7 @@ func (s *Server) HandleMessage(ctx context.Context, body []byte, headers http.He
 	case "ping":
 		return resultFor(req.ID, map[string]any{})
 	case "tools/list":
-		return resultFor(req.ID, map[string]any{"tools": toolCatalog()})
+		return resultFor(req.ID, map[string]any{"tools": s.toolCatalog()})
 	case "tools/call":
 		return s.handleToolCall(ctx, req)
 	case "resources/list":
@@ -141,13 +144,12 @@ func (s *Server) handleInitialize(req Request) Result {
 	}
 	_ = json.Unmarshal(req.Params, &params)
 
-	version := Version2026
-	if params.ProtocolVersion != "" {
-		if !supported(params.ProtocolVersion) {
-			return errorResult(req.ID, CodeInvalidParams,
-				"unsupported protocol version: "+params.ProtocolVersion,
-				map[string]any{"supported": SupportedVersions}, http.StatusBadRequest)
-		}
+	// A client asking for an unknown version is offered the newest one that
+	// still starts with this handshake; it decides whether it can use it.
+	version := Version2025C
+	if params.ProtocolVersion == "" {
+		version = Version2026
+	} else if supported(params.ProtocolVersion) {
 		version = params.ProtocolVersion
 	}
 	return resultFor(req.ID, map[string]any{

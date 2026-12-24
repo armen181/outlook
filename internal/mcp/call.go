@@ -5,15 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"strings"
 	"time"
 )
-
-// writeEnabled is set by the host (from settings) before serving requests.
-var writeEnabled bool
-
-// SetWriteEnabled toggles the write tools (default: off, read-only).
-func SetWriteEnabled(v bool) { writeEnabled = v }
 
 type callParams struct {
 	Name      string          `json:"name"`
@@ -36,7 +31,7 @@ func (s *Server) handleToolCall(ctx context.Context, req Request) Result {
 	if spec == nil {
 		return errorResult(req.ID, CodeInvalidParams, "unknown tool: "+params.Name, nil, http.StatusBadRequest)
 	}
-	if spec.write && !writeEnabled {
+	if spec.write && !s.AllowWrite {
 		return errorResult(req.ID, CodeInvalidParams,
 			"write access is disabled in Outlook Go (Settings → AI access → allow changes)", nil, http.StatusForbidden)
 	}
@@ -62,10 +57,22 @@ func (s *Server) handleToolCall(ctx context.Context, req Request) Result {
 	}
 	body, _ := json.Marshal(Response{JSONRPC: "2.0", ID: req.ID, Result: map[string]any{
 		"content":           []any{map[string]any{"type": "text", "text": string(text)}},
-		"structuredContent": out,
+		"structuredContent": structured(out),
 		"isError":           false,
 	}})
 	return Result{Status: http.StatusOK, Body: body}
+}
+
+// structured wraps lists in an object: clients of the 2025 protocol versions
+// reject any other structured content.
+func structured(out any) any {
+	if v := reflect.ValueOf(out); v.Kind() == reflect.Slice {
+		if v.IsNil() {
+			return map[string]any{"result": []any{}}
+		}
+		return map[string]any{"result": out}
+	}
+	return out
 }
 
 func decodeArgs(raw json.RawMessage, dst any) error {
@@ -112,6 +119,7 @@ func (s *Server) runTool(ctx context.Context, name string, args json.RawMessage)
 	case "get_message":
 		var a struct {
 			Account string `json:"account"`
+			Folder  string `json:"folder"`
 			ID      string `json:"id"`
 		}
 		if err := decodeArgs(args, &a); err != nil {
@@ -120,7 +128,7 @@ func (s *Server) runTool(ctx context.Context, name string, args json.RawMessage)
 		if strings.TrimSpace(a.ID) == "" {
 			return nil, fmt.Errorf("id is required")
 		}
-		return t.GetMessage(ctx, a.Account, a.ID)
+		return t.GetMessage(ctx, a.Account, a.Folder, a.ID)
 
 	case "list_events":
 		var a struct {
@@ -178,7 +186,8 @@ func (s *Server) runTool(ctx context.Context, name string, args json.RawMessage)
 		if len(a.To) == 0 {
 			return nil, fmt.Errorf("at least one recipient is required")
 		}
-		if err := t.Send(ctx, SendRequest{Account: a.Account, To: a.To, Cc: a.Cc, Subject: a.Subject, Body: a.Body, BodyIsHTML: a.HTML}); err != nil {
+		msg := SendRequest{Account: a.Account, To: a.To, Cc: a.Cc, Subject: a.Subject, Body: a.Body, BodyIsHTML: a.HTML}
+		if err := t.Send(ctx, msg); err != nil {
 			return nil, err
 		}
 		return map[string]any{"sent": true}, nil

@@ -32,7 +32,7 @@ func NewClientFor(acct config.Account) *Client {
 	if env := os.Getenv("OUTLOOKGO_GRAPH_BASE"); env != "" {
 		base = strings.TrimRight(env, "/")
 	}
-	return &Client{hc: auth.NewHTTPClient(acct, auth.ScopesFor(acct)), Base: base, REST: rest}
+	return &Client{hc: auth.NewHTTPClient(acct, auth.ScopesFor(acct)), mailbox: acct.Key(), Base: base, REST: rest}
 }
 
 // restAttachmentType is the legacy attachment discriminator.

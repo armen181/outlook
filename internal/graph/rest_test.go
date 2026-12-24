@@ -218,8 +218,8 @@ func TestRESTListQueryShape(t *testing.T) {
 	if !strings.Contains(query, "%24orderby=ReceivedDateTime+desc") || !strings.Contains(query, "%24filter=IsRead+eq+false") {
 		t.Errorf("query = %q", query)
 	}
-	if strings.Contains(query, "%24select") {
-		t.Errorf("legacy API rejects lowercase $select: %q", query)
+	if !strings.Contains(query, "%24select=Id%2CSubject") {
+		t.Errorf("legacy API wants PascalCase names in $select: %q", query)
 	}
 	if len(msgs) != 1 || msgs[0].Subject != "Hello" {
 		t.Errorf("parsed messages = %+v", msgs)

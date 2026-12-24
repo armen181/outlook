@@ -42,13 +42,14 @@ func ResolveClientID(v string) string {
 	return v
 }
 
-// GraphScopes are the delegated scopes needed for full mail access via Microsoft Graph.
+// GraphScopes are the delegated scopes needed for mail and calendar access via Microsoft Graph.
 func GraphScopes() []string {
 	return []string{
 		"offline_access",
 		"openid",
 		"profile",
 		"User.Read",
+		"https://graph.microsoft.com/Calendars.ReadWrite",
 		"https://graph.microsoft.com/Mail.ReadWrite",
 		"https://graph.microsoft.com/Mail.Send",
 	}

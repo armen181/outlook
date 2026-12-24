@@ -16,23 +16,10 @@ func (t *mcpTools) Send(ctx context.Context, req mcp.SendRequest) error {
 	if !isGraph(acct) {
 		return fmt.Errorf("sending through AI access requires a Microsoft 365 / Outlook.com account")
 	}
-	bodyType := "text"
-	if req.BodyIsHTML {
-		bodyType = "html"
-	}
-	msg := graph.DraftMessage{
-		Subject: req.Subject,
-		Body:    &graph.ItemBody{ContentType: bodyType, Content: req.Body},
-	}
-	for _, addr := range req.To {
-		if strings.TrimSpace(addr) != "" {
-			msg.ToRecipients = append(msg.ToRecipients, graph.Recipient{EmailAddress: graph.EmailAddress{Address: strings.TrimSpace(addr)}})
-		}
-	}
-	for _, addr := range req.Cc {
-		if strings.TrimSpace(addr) != "" {
-			msg.CcRecipients = append(msg.CcRecipients, graph.Recipient{EmailAddress: graph.EmailAddress{Address: strings.TrimSpace(addr)}})
-		}
+	c := composed{To: req.To, Cc: req.Cc, Subject: req.Subject, Body: req.Body, HTML: req.BodyIsHTML}
+	msg, err := c.graphDraft()
+	if err != nil {
+		return err
 	}
 	if err := graph.NewClient(*acct).SendMessage(ctx, msg, true); err != nil {
 		return err
@@ -71,7 +58,7 @@ func (t *mcpTools) MarkRead(ctx context.Context, account, id string, read bool) 
 	if err := graphAction(ctx, graph.NewClient(*acct), id, action, ""); err != nil {
 		return err
 	}
-	t.s.invalidateMailCaches(acct.Key(), []string{id})
+	t.s.afterAction(acct, "", []string{id}, action)
 	return nil
 }
 
@@ -89,6 +76,6 @@ func (t *mcpTools) Move(ctx context.Context, account, id, destination string) er
 	if _, err := graph.NewClient(*acct).MoveMessage(ctx, id, destination); err != nil {
 		return err
 	}
-	t.s.invalidateMailCaches(acct.Key(), []string{id})
+	t.s.afterAction(acct, "", []string{id}, "move")
 	return nil
 }

@@ -1,0 +1,144 @@
+name: Release
+
+# Runs only when a version tag such as v1.2.3 is pushed. Branches and pull
+# requests start nothing.
+on:
+  push:
+    tags: ['v[0-9]*', '[0-9]*']
+
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: '1.27'
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
+      - name: Install GTK/WebKit dev packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev pkg-config xvfb
+
+      - name: Format
+        run: make fmt-check
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: xvfb-run -a go test -timeout 600s ./...
+        env:
+          DISPLAY: ''
+
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+
+      - name: Install GTK/WebKit dev packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-dev libwebkit2gtk-4.1-dev pkg-config
+
+      - name: Build the archives
+        run: ./scripts/package.sh "$GITHUB_REF_NAME"
+
+      - name: Try the installer
+        run: |
+          export HOME="$RUNNER_TEMP/home" XDG_DATA_HOME="$RUNNER_TEMP/home/share"
+          mkdir -p "$HOME"
+          tar -xzf dist/outlookgo-*-linux-amd64.tar.gz -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP"/outlookgo-*-linux-amd64/install.sh
+          "$HOME/.local/bin/outlookgo" version | grep -F "${GITHUB_REF_NAME#v}"
+          grep -F "Exec=$HOME/.local/bin/outlookgo-desktop" "$XDG_DATA_HOME/applications/outlookgo.desktop"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  try:
+    needs: build
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            archive: linux-amd64.tar.gz
+          - os: windows-latest
+            archive: windows-amd64.zip
+          - os: macos-latest
+            archive: macos-arm64.tar.gz
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+          path: dist
+
+      - name: Unpack and start the program
+        shell: bash
+        env:
+          ARCHIVE: ${{ matrix.archive }}
+          OUTLOOKGO_CONFIG_DIR: ${{ runner.temp }}/config
+        run: |
+          case "$ARCHIVE" in
+            *.zip) unzip -q dist/outlookgo-*-"$ARCHIVE" ;;
+            *) tar -xzf dist/outlookgo-*-"$ARCHIVE" ;;
+          esac
+          cd outlookgo-*/
+          ./outlookgo version | grep -F "${GITHUB_REF_NAME#v}"
+          ./outlookgo serve --no-browser --addr 127.0.0.1:18484 &
+          curl -sSf --retry 20 --retry-delay 1 --retry-connrefused -o page.html http://127.0.0.1:18484/
+          kill $!
+          grep -F '<title>' page.html
+
+  publish:
+    needs: [test, try]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+          path: dist
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          ./scripts/release-notes.sh "$version" > notes.md
+          kind=()
+          case "$version" in *-*) kind=(--prerelease) ;; esac
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "Outlook Go $version" \
+            --notes-file notes.md "${kind[@]}" dist/*

@@ -1,10 +1,6 @@
 package config
 
-import (
-	"encoding/json"
-	"fmt"
-	"strings"
-)
+import "encoding/json"
 
 // NotificationSettings controls desktop notifications from the desktop app.
 type NotificationSettings struct {
@@ -40,6 +36,8 @@ type MailSettings struct {
 	// LoadRemoteImages fetches pictures embedded in messages from the network
 	// (off by default: remote content is a tracking/privacy vector).
 	LoadRemoteImages bool `json:"loadRemoteImages,omitempty"`
+	// MarkReadOnOpen marks a message as read when it is opened.
+	MarkReadOnOpen bool `json:"markReadOnOpen"`
 	// Signature is appended to new messages (HTML allowed, empty = none).
 	Signature string `json:"signature,omitempty"`
 }
@@ -51,12 +49,20 @@ type MCPSettings struct {
 	Token      string `json:"token,omitempty"`      // bearer token for /mcp
 	AllowWrite bool   `json:"allowWrite,omitempty"` // expose send/reply/move tools
 	MaxResults int    `json:"maxResults,omitempty"` // clamp for list tools
+	Port       int    `json:"port,omitempty"`       // desktop app: loopback port of the endpoint
 }
+
+// DefaultMCPPort is the fixed loopback port the desktop app offers AI access
+// on, so the address configured in an agent survives restarts.
+const DefaultMCPPort = 8485
 
 // CalendarSettings controls the calendar view.
 type CalendarSettings struct {
 	// DefaultView is the view the calendar opens in: "week" or "month".
 	DefaultView string `json:"defaultView"`
+	// WeekStart is the first day of the week: "auto" (by language), "monday",
+	// "sunday" or "saturday".
+	WeekStart string `json:"weekStart"`
 }
 
 // DesktopSettings controls the native desktop shell.
@@ -64,6 +70,12 @@ type DesktopSettings struct {
 	TrayIcon       bool `json:"trayIcon"`
 	CloseToTray    bool `json:"closeToTray"`
 	StartMinimized bool `json:"startMinimized"`
+	// FreeMemory unloads the page a few minutes after the window was hidden; it
+	// is loaded again when the window is shown.
+	FreeMemory bool `json:"freeMemory"`
+	// HardwareAcceleration draws the window with the graphics card: smoother
+	// scrolling on large screens for about 20 MB more memory.
+	HardwareAcceleration bool `json:"hardwareAcceleration"`
 }
 
 // AuthSettings controls which sign-in app (client ID) is used by default.
@@ -100,14 +112,14 @@ func DefaultSettings() Settings {
 			PollSeconds:     30,
 		},
 		Appearance: AppearanceSettings{Theme: "auto", ListWidth: "full", WindowControls: "auto"},
-		Mail:       MailSettings{RefreshSeconds: 60, ConfirmDelete: true, CacheMinutes: 5, OfflineDays: 30},
+		Mail:       MailSettings{RefreshSeconds: 60, ConfirmDelete: true, CacheMinutes: 5, OfflineDays: 30, MarkReadOnOpen: true},
 		// Closing the window hides the app to the tray by default (changeable in
 		// Settings → Desktop; the tray menu can quit for real).
-		Desktop:  DesktopSettings{TrayIcon: true, CloseToTray: true, StartMinimized: false},
+		Desktop:  DesktopSettings{TrayIcon: true, CloseToTray: true, StartMinimized: false, FreeMemory: true},
 		Auth:     AuthSettings{ClientID: ""},
-		Calendar: CalendarSettings{DefaultView: "week"},
+		Calendar: CalendarSettings{DefaultView: "week", WeekStart: "auto"},
 		// AI agent access is off until the user turns it on.
-		MCP: MCPSettings{Enabled: false, MaxResults: 50},
+		MCP: MCPSettings{Enabled: false, MaxResults: 50, Port: DefaultMCPPort},
 	}
 }
 
@@ -148,6 +160,9 @@ func (c *Config) EffectiveSettings() Settings {
 	if s.Mail.RefreshSeconds == 0 {
 		s.Mail.RefreshSeconds = 60
 	}
+	if s.MCP.Port == 0 {
+		s.MCP.Port = DefaultMCPPort
+	}
 	return s
 }
 
@@ -186,106 +201,4 @@ func (s *Settings) ApplyJSON(raw map[string]json.RawMessage) {
 			_ = json.Unmarshal(data, &s.MCP)
 		}
 	}
-}
-
-func validateSettings(s *Settings) error {
-	if s.Notifications.PollSeconds == 0 {
-		s.Notifications.PollSeconds = 30
-	}
-	if s.Notifications.PollSeconds < 10 {
-		s.Notifications.PollSeconds = 10
-	}
-	if s.Notifications.PollSeconds > 3600 {
-		s.Notifications.PollSeconds = 3600
-	}
-	if s.Notifications.CalendarMinutes == 0 {
-		s.Notifications.CalendarMinutes = 10
-	}
-	if s.Notifications.CalendarMinutes < 1 {
-		s.Notifications.CalendarMinutes = 1
-	}
-	if s.Notifications.CalendarMinutes > 240 {
-		s.Notifications.CalendarMinutes = 240
-	}
-	switch strings.ToLower(s.Appearance.Theme) {
-	case "":
-		s.Appearance.Theme = "auto"
-	case "auto", "light", "dark":
-		s.Appearance.Theme = strings.ToLower(s.Appearance.Theme)
-	default:
-		return fmt.Errorf("theme must be auto, light or dark (got %q)", s.Appearance.Theme)
-	}
-	switch strings.ToLower(s.Appearance.ListWidth) {
-	case "":
-		s.Appearance.ListWidth = "full"
-	case "full", "comfortable":
-		s.Appearance.ListWidth = strings.ToLower(s.Appearance.ListWidth)
-	default:
-		return fmt.Errorf("listWidth must be full or comfortable (got %q)", s.Appearance.ListWidth)
-	}
-	if s.Mail.RefreshSeconds == 0 {
-		s.Mail.RefreshSeconds = 60
-	}
-	if s.Mail.RefreshSeconds < 15 {
-		s.Mail.RefreshSeconds = 15
-	}
-	if s.Mail.RefreshSeconds > 3600 {
-		s.Mail.RefreshSeconds = 3600
-	}
-	if s.Mail.CacheMinutes < 0 {
-		s.Mail.CacheMinutes = 0
-	}
-	if s.Mail.CacheMinutes > 1440 {
-		s.Mail.CacheMinutes = 1440
-	}
-	if s.Mail.OfflineDays < 0 {
-		s.Mail.OfflineDays = 0
-	}
-	if s.Mail.OfflineDays > 3650 {
-		s.Mail.OfflineDays = 3650
-	}
-	switch strings.ToLower(strings.TrimSpace(s.Auth.ClientID)) {
-	case "", "graph", "outlook", "office":
-		s.Auth.ClientID = strings.ToLower(strings.TrimSpace(s.Auth.ClientID))
-	default:
-		s.Auth.ClientID = strings.TrimSpace(s.Auth.ClientID)
-	}
-	s.MCP.Token = strings.TrimSpace(s.MCP.Token)
-	if s.MCP.MaxResults == 0 {
-		s.MCP.MaxResults = 50
-	}
-	if s.MCP.MaxResults < 1 {
-		s.MCP.MaxResults = 1
-	}
-	if s.MCP.MaxResults > 200 {
-		s.MCP.MaxResults = 200
-	}
-	if s.MCP.Enabled && (len(s.MCP.Token) < 16 || len(s.MCP.Token) > 128) {
-		return fmt.Errorf("MCP access token must be 16-128 characters (leave it empty to generate one)")
-	}
-	switch strings.ToLower(strings.TrimSpace(s.Appearance.WindowControls)) {
-	case "", "auto":
-		s.Appearance.WindowControls = "auto"
-	case "left", "right":
-		s.Appearance.WindowControls = strings.ToLower(strings.TrimSpace(s.Appearance.WindowControls))
-	default:
-		return fmt.Errorf("window buttons must be auto, left or right (got %q)", s.Appearance.WindowControls)
-	}
-	switch strings.ToLower(strings.TrimSpace(s.Calendar.DefaultView)) {
-	case "", "week":
-		s.Calendar.DefaultView = "week"
-	case "month":
-		s.Calendar.DefaultView = "month"
-	default:
-		return fmt.Errorf("calendar default view must be week or month (got %q)", s.Calendar.DefaultView)
-	}
-	switch strings.ToLower(strings.TrimSpace(s.Auth.Resource)) {
-	case "", "auto":
-		s.Auth.Resource = ""
-	case "graph", "outlook":
-		s.Auth.Resource = strings.ToLower(strings.TrimSpace(s.Auth.Resource))
-	default:
-		return fmt.Errorf("sign-in resource must be graph or outlook (got %q)", s.Auth.Resource)
-	}
-	return nil
 }

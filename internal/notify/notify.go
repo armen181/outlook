@@ -3,12 +3,15 @@
 package notify
 
 import (
+	"context"
 	"fmt"
 	"log"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 )
@@ -20,14 +23,18 @@ const (
 	actionKey = "default"
 )
 
-// Notifier sends desktop notifications and reports action clicks.
+// callTimeout limits waiting for the notification service.
+var callTimeout = 5 * time.Second
+
+// Notifier sends desktop notifications and reports clicks on them.
 type Notifier struct {
 	conn     *dbus.Conn
 	appName  string
 	iconName string
 
-	mu       sync.Mutex
-	onAction func(id uint32, key string)
+	mu     sync.Mutex
+	clicks map[uint32]func() // per visible notification
+	markup *bool             // whether the service interprets HTML-like tags
 
 	closeOnce sync.Once
 }
@@ -38,68 +45,91 @@ func New(appName, iconName string) (*Notifier, error) {
 	if err != nil {
 		return nil, fmt.Errorf("notify: session bus unavailable: %w", err)
 	}
-	n := &Notifier{conn: conn, appName: appName, iconName: iconName}
+	n := &Notifier{conn: conn, appName: appName, iconName: iconName, clicks: map[uint32]func(){}}
+	if err := n.listen(); err != nil {
+		_ = conn.Close()
+		return nil, fmt.Errorf("notify: %w", err)
+	}
 	return n, nil
 }
 
-// OnAction registers the callback invoked when a notification is clicked.
-func (n *Notifier) OnAction(fn func(id uint32, key string)) {
-	n.mu.Lock()
-	n.onAction = fn
-	n.mu.Unlock()
-}
-
-// Notify shows a notification. timeoutMS <= 0 uses the daemon default.
-func (n *Notifier) Notify(title, body string, timeoutMS int) (uint32, error) {
+// Notify shows a notification and calls onClick (may be nil) when the user
+// clicks it. timeoutMS <= 0 uses the service's default.
+func (n *Notifier) Notify(title, body string, timeoutMS int, onClick func()) (uint32, error) {
 	hints := map[string]dbus.Variant{
 		"category":      dbus.MakeVariant("email"),
 		"desktop-entry": dbus.MakeVariant("outlookgo"),
 	}
-	actions := []string{actionKey, "Open"}
+	ctx, cancel := context.WithTimeout(context.Background(), callTimeout)
+	defer cancel()
 
-	var id uint32
-	call := n.conn.Object(busName, busPath).Call(busIface+".Notify", 0,
-		n.appName,        // app_name
-		uint32(0),        // replaces_id
-		n.iconName,       // app_icon
-		title,            // summary
-		body,             // body
-		actions,          // actions
-		hints,            // hints
-		int32(timeoutMS), // expire_timeout
-	)
-	if call.Err != nil {
-		return 0, fmt.Errorf("notify: %w", call.Err)
+	// The lock makes a click wait until its notification is registered.
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.interpretsMarkup(ctx) {
+		body = escapeMarkup.Replace(body)
 	}
-	if err := call.Store(&id); err != nil {
-		return 0, err
+	var id uint32
+	err := n.conn.Object(busName, busPath).CallWithContext(ctx, busIface+".Notify", 0,
+		n.appName,                   // app_name
+		uint32(0),                   // replaces_id
+		n.iconName,                  // app_icon
+		title,                       // summary
+		body,                        // body
+		[]string{actionKey, "Open"}, // actions
+		hints,                       // hints
+		int32(timeoutMS),            // expire_timeout
+	).Store(&id)
+	if err != nil {
+		return 0, fmt.Errorf("notify: %w", err)
+	}
+	if onClick != nil {
+		n.clicks[id] = onClick
 	}
 	return id, nil
 }
 
-// Listen processes ActionInvoked signals until Stop is called.
-func (n *Notifier) Listen() error {
-	if err := n.conn.AddMatchSignal(
-		dbus.WithMatchObjectPath(busPath),
-		dbus.WithMatchInterface(busIface),
-		dbus.WithMatchMember("ActionInvoked"),
-	); err != nil {
-		return err
+// escapeMarkup keeps text from mail from being shown as formatting or links.
+var escapeMarkup = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+
+func (n *Notifier) interpretsMarkup(ctx context.Context) bool {
+	if n.markup == nil {
+		var caps []string
+		if err := n.conn.Object(busName, busPath).CallWithContext(ctx, busIface+".GetCapabilities", 0).Store(&caps); err != nil {
+			return true // ask again next time
+		}
+		found := slices.Contains(caps, "body-markup")
+		n.markup = &found
+	}
+	return *n.markup
+}
+
+// listen follows clicks and closed notifications until Stop is called. The
+// signals are broadcast: they also report other applications' notifications.
+func (n *Notifier) listen() error {
+	for _, member := range []string{"ActionInvoked", "NotificationClosed"} {
+		if err := n.conn.AddMatchSignal(
+			dbus.WithMatchObjectPath(busPath),
+			dbus.WithMatchInterface(busIface),
+			dbus.WithMatchMember(member),
+		); err != nil {
+			return err
+		}
 	}
 	ch := make(chan *dbus.Signal, 16)
 	n.conn.Signal(ch)
 	go func() {
 		for sig := range ch {
-			if sig.Name != busIface+".ActionInvoked" || len(sig.Body) < 2 {
+			if len(sig.Body) < 2 {
 				continue
 			}
 			id, _ := sig.Body[0].(uint32)
-			key, _ := sig.Body[1].(string)
 			n.mu.Lock()
-			fn := n.onAction
+			fn := n.clicks[id]
+			delete(n.clicks, id)
 			n.mu.Unlock()
-			if fn != nil {
-				fn(id, key)
+			if key, _ := sig.Body[1].(string); fn != nil && key == actionKey && sig.Name == busIface+".ActionInvoked" {
+				fn()
 			}
 		}
 	}()
@@ -130,7 +160,6 @@ func PlaySound(customPath string) {
 	if cmd == nil {
 		return
 	}
-	log.Printf("sound: playing notification sound via %s", strings.Join(cmd.Args, " "))
 	if err := cmd.Start(); err != nil {
 		log.Printf("sound: %v", err)
 		return

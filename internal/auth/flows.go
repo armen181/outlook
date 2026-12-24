@@ -173,7 +173,9 @@ func (s *PKCESession) AuthorizeURL(acct config.Account, scopes []string, redirec
 
 // ExchangePKCECode exchanges an authorization code for tokens, validates the
 // state, and stores the result.
-func ExchangePKCECode(ctx context.Context, acct config.Account, scopes []string, s *PKCESession, code, redirectURI, returnedState string) (*Token, error) {
+func ExchangePKCECode(
+	ctx context.Context, acct config.Account, scopes []string, s *PKCESession, code, redirectURI, returnedState string,
+) (*Token, error) {
 	if returnedState != s.State {
 		return nil, fmt.Errorf("state mismatch (possible CSRF)")
 	}

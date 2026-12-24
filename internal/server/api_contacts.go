@@ -27,6 +27,10 @@ type addressBook struct {
 	Entries []contactSuggestion `json:"entries"`
 }
 
+// addressBookTTL is how long the address book is used before it is rebuilt from
+// the latest 400 messages.
+const addressBookTTL = 12 * time.Hour
+
 func (s *Server) handleContactSuggest(w http.ResponseWriter, r *http.Request) {
 	acct, err := s.accountFromQuery(r)
 	if err != nil {
@@ -48,7 +52,7 @@ func (s *Server) handleContactSuggest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		_ = cacheWrite(path, book)
-	} else if s.cacheTTL() > 0 && time.Since(updated) > s.cacheTTL() {
+	} else if time.Since(updated) > addressBookTTL {
 		// Serve what we have, refresh behind the scenes.
 		s.refreshAddressBookAsync(acct)
 	}
@@ -113,7 +117,9 @@ func (s *Server) buildAddressBook(ctx context.Context, acct *config.Account) ([]
 	}
 
 	for _, folder := range []string{"inbox", "sentitems"} {
-		msgs, _, err := client.ListMessagesPage(ctx, graph.ListOptions{Folder: folder, Top: 200})
+		msgs, _, err := client.ListMessagesPage(ctx, graph.ListOptions{
+			Folder: folder, Top: 200, Select: "from,toRecipients,ccRecipients,receivedDateTime",
+		})
 		if err != nil {
 			return nil, err
 		}

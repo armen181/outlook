@@ -1,11 +1,15 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"net/http"
+	"slices"
+	"time"
+
 	"outlookgo/internal/config"
 	"outlookgo/internal/graph"
-	"time"
+	"outlookgo/internal/imapmail"
 )
 
 func (s *Server) handleFolders(w http.ResponseWriter, r *http.Request) {
@@ -22,6 +26,7 @@ func (s *Server) handleFolders(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	version := s.listVersion()
 	out, err := s.fetchFolders(r.Context(), acct)
 	if err != nil {
 		if cached, updated, ok := cacheRead[[]folderInfo](cachePath); ok && len(cached) > 0 {
@@ -32,7 +37,7 @@ func (s *Server) handleFolders(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if ttl > 0 {
-		_ = cacheWrite(cachePath, out)
+		storeList(s, cachePath, version, out)
 	}
 	writeJSON(w, http.StatusOK, withCacheMeta(map[string]any{"folders": out}, time.Now(), false, false))
 }
@@ -52,6 +57,16 @@ func withCacheMeta(payload map[string]any, syncedAt time.Time, cached, stale boo
 	return payload
 }
 
+func folderRank(f folderInfo) int {
+	order := []string{
+		imapmail.KindInbox, imapmail.KindDrafts, imapmail.KindSent, imapmail.KindTrash, imapmail.KindArchive, imapmail.KindJunk,
+	}
+	if i := slices.Index(order, f.WellKnownName); i >= 0 {
+		return i
+	}
+	return len(order)
+}
+
 func (s *Server) fetchFolders(ctx context.Context, acct *config.Account) ([]folderInfo, error) {
 	var out []folderInfo
 	if isGraph(acct) {
@@ -60,7 +75,10 @@ func (s *Server) fetchFolders(ctx context.Context, acct *config.Account) ([]fold
 			return nil, err
 		}
 		for _, f := range folders {
-			out = append(out, folderInfo{ID: f.ID, Name: f.DisplayName, WellKnownName: f.WellKnownName, UnreadCount: f.UnreadItemCount, TotalCount: f.TotalItemCount})
+			out = append(out, folderInfo{
+				ID: f.ID, Name: f.DisplayName, WellKnownName: f.WellKnownName,
+				UnreadCount: f.UnreadItemCount, TotalCount: f.TotalItemCount,
+			})
 		}
 	} else {
 		c, err := s.connectIMAP(acct)
@@ -73,8 +91,12 @@ func (s *Server) fetchFolders(ctx context.Context, acct *config.Account) ([]fold
 			return nil, err
 		}
 		for _, f := range folders {
-			out = append(out, folderInfo{ID: f.Name, Name: f.Name})
+			if f.Selectable() {
+				out = append(out, folderInfo{ID: f.Name, Name: f.Name, WellKnownName: f.Kind})
+			}
 		}
+		// Folders with a purpose come first, as for Microsoft accounts.
+		slices.SortStableFunc(out, func(a, b folderInfo) int { return cmp.Compare(folderRank(a), folderRank(b)) })
 	}
 	return out, nil
 }

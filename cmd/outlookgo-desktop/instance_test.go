@@ -3,8 +3,10 @@ package main
 import (
 	"net"
 	"os"
+	"outlookgo/internal/testutil"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestStaleLockIsReclaimed(t *testing.T) {
@@ -39,5 +41,34 @@ func TestStaleLockIsReclaimed(t *testing.T) {
 	// A second acquisition while held must still fail.
 	if _, err := acquireInstanceLock(); err == nil {
 		t.Fatal("a live instance must not be replaced")
+	}
+}
+
+func TestSecondLaunchShowsTheWindow(t *testing.T) {
+	t.Setenv("XDG_RUNTIME_DIR", t.TempDir())
+	lock, err := acquireInstanceLock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	// Launched again while the first instance is still starting.
+	if !notifyExistingInstance() {
+		t.Fatal("the running instance was not found")
+	}
+	shown := make(chan struct{}, 2)
+	testutil.WaitFor(t, 5*time.Second, "request remembered", func() bool {
+		lock.mu.Lock()
+		defer lock.mu.Unlock()
+		return lock.pending
+	})
+	lock.OnActivate(func() { shown <- struct{}{} })
+	<-shown
+	if !notifyExistingInstance() {
+		t.Fatal("the running instance was not found")
+	}
+	select {
+	case <-shown:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the window was not shown")
 	}
 }

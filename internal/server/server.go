@@ -34,13 +34,20 @@ type Server struct {
 
 	// address the server is reachable at (for the MCP endpoint URL)
 	listenAddr string
-	// mcpToggle is called when AI access is switched on/off (desktop shell
-	// starts/stops the loopback MCP listener there).
-	mcpToggle func(bool)
+	// settingsHook is called after settings were saved (the desktop shell
+	// applies tray, notification and AI access changes there).
+	settingsHook func(old, now config.Settings)
+	// downloadsDir is where the desktop window saves attachments ("" = the
+	// browser downloads them).
+	downloadsDir string
 
 	// calendar refresh bookkeeping (stale-while-revalidate)
 	calMu         sync.Mutex
 	calRefreshing map[string]bool
+	calFileMu     sync.Mutex // serialises read-modify-write of calendar caches
+
+	listMu      sync.Mutex // guards listChanges and the stored message lists
+	listChanges int        // see storeList
 
 	token       string
 	allowRemote bool
@@ -109,6 +116,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("/api/mail/forward", s.handleForward)
 	s.mux.HandleFunc("/api/mail/attachments", s.handleAttachments)
 	s.mux.HandleFunc("/api/mail/attachment", s.handleAttachmentDownload)
+	s.mux.HandleFunc("/api/mail/attachment/save", s.handleAttachmentSave)
+	s.mux.HandleFunc("/api/downloads/open", s.handleDownloadsOpen)
 	s.mux.HandleFunc("/api/calendar", s.handleCalendarRange)
 	s.mux.HandleFunc("/api/calendar/events", s.handleCalendarEvent)
 	s.mux.HandleFunc("/api/calendar/respond", s.handleCalendarRespond)
@@ -124,11 +133,7 @@ func (s *Server) Run(ctx context.Context, addr string) error {
 		}
 	}
 	// Remember where we are reachable (the MCP endpoint is shown in settings).
-	s.listenAddr = addr
-
-	// Drop cache files nobody has touched for a while (offline message copies,
-	// old folder listings) so the cache directory stays bounded.
-	s.pruneMailCache(120 * 24 * time.Hour)
+	s.SetMCPAddr(addr)
 
 	srv := &http.Server{
 		Addr:              addr,
@@ -138,7 +143,7 @@ func (s *Server) Run(ctx context.Context, addr string) error {
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	go s.backgroundSync(ctx)
+	s.StartBackground(ctx)
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -167,13 +172,43 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 }
 
 func writeErr(w http.ResponseWriter, status int, err error) {
+	var se *statusError
+	if errors.As(err, &se) {
+		status = se.status
+	}
 	writeJSON(w, status, map[string]string{"error": err.Error()})
 }
 
-func readJSON(r *http.Request, v any) error {
+// statusError is an error that determines the HTTP status of the answer.
+type statusError struct {
+	status int
+	msg    string
+}
+
+func (e *statusError) Error() string { return e.msg }
+
+func badRequest(msg string) error { return &statusError{http.StatusBadRequest, msg} }
+
+// errStatus is the status for an error of an operation that involves the mail
+// server.
+func errStatus(err error) int {
+	var se *statusError
+	if errors.As(err, &se) {
+		return se.status
+	}
+	return http.StatusBadGateway
+}
+
+func readJSON(r *http.Request, v any) error { return readJSONLimit(r, v, 4<<20) }
+
+func readJSONLimit(r *http.Request, v any, limit int64) error {
 	defer r.Body.Close()
-	dec := json.NewDecoder(io.LimitReader(r.Body, 4<<20))
-	return dec.Decode(v)
+	body := &io.LimitedReader{R: r.Body, N: limit}
+	err := json.NewDecoder(body).Decode(v)
+	if err != nil && body.N <= 0 {
+		return &statusError{http.StatusRequestEntityTooLarge, "the request is too large"}
+	}
+	return err
 }
 
 func isGraph(acct *config.Account) bool {
@@ -181,6 +216,22 @@ func isGraph(acct *config.Account) bool {
 }
 
 // --- static UI ---
+
+func assetType(name string) string {
+	switch filepath.Ext(name) {
+	case ".html":
+		return "text/html; charset=utf-8"
+	case ".css":
+		return "text/css; charset=utf-8"
+	case ".js":
+		return "text/javascript; charset=utf-8"
+	case ".svg":
+		return "image/svg+xml"
+	case ".png":
+		return "image/png"
+	}
+	return "application/octet-stream"
+}
 
 func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 	// The Entra loopback redirect for the web PKCE flow lands on "/" (the only
@@ -195,13 +246,6 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 	if p == "" {
 		p = "index.html"
 	}
-	contentTypes := map[string]string{
-		".html": "text/html; charset=utf-8",
-		".css":  "text/css; charset=utf-8",
-		".js":   "text/javascript; charset=utf-8",
-		".svg":  "image/svg+xml",
-		".png":  "image/png",
-	}
 	// SPA fallback: unknown paths serve index.html.
 	if _, err := fs.Stat(assets, "assets/"+p); err != nil {
 		p = "index.html"
@@ -211,11 +255,7 @@ func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	ctype := contentTypes[filepath.Ext(p)]
-	if ctype == "" {
-		ctype = "application/octet-stream"
-	}
-	w.Header().Set("Content-Type", ctype)
+	w.Header().Set("Content-Type", assetType(p))
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(data)
 }

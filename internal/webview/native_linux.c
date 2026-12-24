@@ -38,11 +38,16 @@ gboolean og_on_delete(GtkWidget *widget, GdkEvent *event, gpointer data) {
 // Launch a URL in the user's default browser (no GTK portal dependency, so
 // $BROWSER and desktop handlers both work).
 void og_open_external(const char *uri) {
-	if (uri == NULL || *uri == '\0') {
-		return;
+	// Links come from mail: only web, mail and phone links may leave the app.
+	// file:, smb: or application schemes could open local files or programs.
+	static const char *allowed[] = { "https", "http", "mailto", "tel", NULL };
+	char *scheme = uri != NULL ? g_uri_parse_scheme(uri) : NULL;
+	gboolean ok = FALSE;
+	for (int i = 0; scheme != NULL && allowed[i] != NULL; i++) {
+		ok = ok || g_ascii_strcasecmp(scheme, allowed[i]) == 0;
 	}
-	if (g_str_has_prefix(uri, "about:") || g_str_has_prefix(uri, "data:") ||
-	    g_str_has_prefix(uri, "blob:")) {
+	g_free(scheme);
+	if (!ok) {
 		return;
 	}
 	gchar *argv[] = { (gchar *)"xdg-open", (gchar *)uri, NULL };
@@ -105,9 +110,6 @@ WebKitWebView *og_on_create(WebKitWebView *webview, WebKitNavigationAction *acti
 	return NULL;
 }
 
-// The UI is served over the app's own URI scheme, so the desktop window needs
-// no HTTP socket: fetch("/api/…") resolves to outlookgo://app/api/… and is
-// answered by the Go backend in-process.
 extern void ogSchemeHook(char *method, char *uri, char *body, int bodyLen, void *request, void *data);
 
 // The UI is served over the app's own URI scheme, so the desktop window needs
@@ -139,27 +141,69 @@ void og_scheme_request(WebKitURISchemeRequest *request, gpointer data) {
 	}
 }
 
-// og_scheme_finish completes a queued scheme request (GTK main thread only).
-void og_scheme_finish(void *request, const char *body, int length, const char *mime, int status) {
-	if (request == NULL) {
-		return;
+typedef struct {
+	WebKitURISchemeRequest *request;
+	GBytes *body;
+	char *headers;
+	int status;
+} og_reply;
+
+// Hand the reply to WebKit including its status and headers, so the page sees
+// error messages and its security policy like it would over HTTP.
+static gboolean og_idle_reply(gpointer data) {
+	og_reply *r = (og_reply *)data;
+	GInputStream *stream = g_memory_input_stream_new_from_bytes(r->body);
+	WebKitURISchemeResponse *response = webkit_uri_scheme_response_new(stream, (gint64)g_bytes_get_size(r->body));
+	webkit_uri_scheme_response_set_status(response, (guint)r->status, NULL);
+
+	SoupMessageHeaders *headers = soup_message_headers_new(SOUP_MESSAGE_HEADERS_RESPONSE);
+	char **lines = g_strsplit(r->headers, "\n", -1);
+	for (int i = 0; lines[i] != NULL; i++) {
+		char *value = strstr(lines[i], ": ");
+		if (value == NULL) {
+			continue;
+		}
+		*value = '\0';
+		value += 2;
+		if (g_ascii_strcasecmp(lines[i], "Content-Type") == 0) {
+			webkit_uri_scheme_response_set_content_type(response, value);
+		}
+		soup_message_headers_append(headers, lines[i], value);
 	}
-	WebKitURISchemeRequest *req = (WebKitURISchemeRequest *)request;
-	if (status >= 400) {
-		char *message = g_strdup_printf("HTTP %d", status);
-		webkit_uri_scheme_request_finish_error(req, g_error_new_literal(g_quark_from_static_string("outlookgo"), status, message));
-		g_free(message);
-		g_object_unref(req);
-		return;
-	}
-	gpointer copy = g_memdup2(body, (gsize)length);
-	GInputStream *stream = g_memory_input_stream_new_from_data(copy, length, g_free);
-	webkit_uri_scheme_request_finish(req, stream, length, mime != NULL ? mime : "application/octet-stream");
+	g_strfreev(lines);
+	webkit_uri_scheme_response_set_http_headers(response, headers); // takes the headers
+
+	webkit_uri_scheme_request_finish_with_response(r->request, response);
+	g_object_unref(response);
 	g_object_unref(stream);
-	g_object_unref(req);
+	g_object_unref(r->request);
+	g_bytes_unref(r->body);
+	g_free(r->headers);
+	g_free(r);
+	return G_SOURCE_REMOVE;
 }
 
-og_webview *og_new(const char *title, int width, int height, gboolean debug) {
+// og_scheme_finish answers a scheme request. It may be called from any thread:
+// WebKit itself must only be used from the GTK main thread. headers holds one
+// "Name: value" per line.
+void og_scheme_finish(void *request, const char *body, int length, const char *headers, int status) {
+	og_reply *r = g_new0(og_reply, 1);
+	r->request = (WebKitURISchemeRequest *)request;
+	r->body = g_bytes_new(body, (gsize)length);
+	r->headers = g_strdup(headers);
+	r->status = status;
+	// Above drawing and input events' idle work, so replies are not delayed.
+	g_idle_add_full(G_PRIORITY_DEFAULT, og_idle_reply, r, NULL);
+}
+
+static void og_on_map(GtkWidget *widget, gpointer data);
+static void og_on_unmap(GtkWidget *widget, gpointer data);
+static void og_on_web_process_end(WebKitWebView *view, WebKitWebProcessTerminationReason reason, gpointer data);
+static void og_on_load_changed(WebKitWebView *view, WebKitLoadEvent event, gpointer data);
+static void og_on_back(GtkButton *button, gpointer data);
+static gboolean og_on_key(GtkWidget *widget, GdkEventKey *event, gpointer data);
+
+og_webview *og_new(const char *title, int width, int height, gboolean debug, gboolean gpu) {
 	gtk_init(NULL, NULL);
 	og_webview *w = (og_webview *)calloc(1, sizeof(og_webview));
 	// Identify as "outlookgo" so the window manager matches the window with the
@@ -174,11 +218,26 @@ og_webview *og_new(const char *title, int width, int height, gboolean debug) {
 	gtk_window_set_position(GTK_WINDOW(w->window), GTK_WIN_POS_CENTER);
 	g_signal_connect(w->window, "delete-event", G_CALLBACK(og_on_delete), w);
 
-	w->webview = webkit_web_view_new();
+	// A mail client shows one page: WebKit may keep far less in memory than it
+	// does for a browser, and should start freeing it earlier.
+	WebKitMemoryPressureSettings *pressure = webkit_memory_pressure_settings_new();
+	webkit_memory_pressure_settings_set_memory_limit(pressure, 512); // MB
+	WebKitWebContext *context = g_object_new(WEBKIT_TYPE_WEB_CONTEXT, "memory-pressure-settings", pressure, NULL);
+	webkit_memory_pressure_settings_free(pressure);
+	webkit_web_context_set_cache_model(context, WEBKIT_CACHE_MODEL_DOCUMENT_VIEWER);
+	w->webview = webkit_web_view_new_with_context(context);
+	g_object_unref(context); // the view holds it
 
 	WebKitSettings *settings = webkit_settings_new();
 	webkit_settings_set_enable_developer_extras(settings, debug);
 	webkit_settings_set_enable_smooth_scrolling(settings, TRUE);
+	// Not needed for mail; each costs memory and start-up time.
+	webkit_settings_set_enable_page_cache(settings, FALSE);
+	webkit_settings_set_enable_webgl(settings, FALSE);
+	webkit_settings_set_enable_webaudio(settings, FALSE);
+	webkit_settings_set_enable_media(settings, FALSE);
+	webkit_settings_set_hardware_acceleration_policy(settings, gpu ? WEBKIT_HARDWARE_ACCELERATION_POLICY_ALWAYS
+	                                                               : WEBKIT_HARDWARE_ACCELERATION_POLICY_NEVER);
 	// Allow window.open() without a user gesture (sign-in pages are opened from
 	// async handlers); the "create" handler routes them to the system browser.
 	webkit_settings_set_javascript_can_open_windows_automatically(settings, TRUE);
@@ -189,7 +248,24 @@ og_webview *og_new(const char *title, int width, int height, gboolean debug) {
 	webkit_web_context_register_uri_scheme(appContext, "outlookgo", og_scheme_request, w, NULL);
 	g_signal_connect(w->webview, "decide-policy", G_CALLBACK(og_on_decide_policy), w);
 	g_signal_connect(w->webview, "create", G_CALLBACK(og_on_create), w);
-	gtk_container_add(GTK_CONTAINER(w->window), w->webview);
+	g_signal_connect(w->webview, "load-changed", G_CALLBACK(og_on_load_changed), w);
+	g_signal_connect(w->webview, "web-process-terminated", G_CALLBACK(og_on_web_process_end), w);
+	g_signal_connect(w->webview, "key-press-event", G_CALLBACK(og_on_key), w);
+	g_signal_connect(w->window, "map", G_CALLBACK(og_on_map), w);
+	g_signal_connect(w->window, "unmap", G_CALLBACK(og_on_unmap), w);
+
+	GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+	w->back_bar = gtk_button_new_with_label("\xe2\x86\x90 Cancel sign-in and go back");
+	gtk_widget_set_halign(w->back_bar, GTK_ALIGN_START);
+	gtk_widget_set_margin_start(w->back_bar, 8);
+	gtk_widget_set_margin_top(w->back_bar, 6);
+	gtk_widget_set_margin_bottom(w->back_bar, 6);
+	gtk_widget_set_no_show_all(w->back_bar, TRUE);
+	g_signal_connect(w->back_bar, "clicked", G_CALLBACK(og_on_back), w);
+	gtk_box_pack_start(GTK_BOX(box), w->back_bar, FALSE, FALSE, 0);
+	gtk_box_pack_start(GTK_BOX(box), w->webview, TRUE, TRUE, 0);
+	gtk_container_add(GTK_CONTAINER(w->window), box);
+	gtk_widget_show_all(box);
 	return w;
 }
 
@@ -203,15 +279,82 @@ void og_set_capture(og_webview *w, void *fn, void *data) {
 }
 
 // Run a Go callback on the GTK main thread after a delay.
-extern void ogTimeoutHook(void *data);
+extern void ogTimeoutHook(uintptr_t id);
 
 gboolean og_timeout_cb(gpointer data) {
-	ogTimeoutHook(data);
+	ogTimeoutHook((uintptr_t)data);
 	return G_SOURCE_REMOVE;
 }
 
-void og_timeout(int ms, void *data) {
-	g_timeout_add((guint)ms, og_timeout_cb, data);
+void og_timeout(int ms, uintptr_t id) {
+	if (ms <= 0) {
+		g_idle_add_full(G_PRIORITY_DEFAULT, og_timeout_cb, (gpointer)id, NULL);
+		return;
+	}
+	g_timeout_add((guint)ms, og_timeout_cb, (gpointer)id);
+}
+
+static gboolean og_shows_app(og_webview *w) {
+	const char *uri = webkit_web_view_get_uri(WEBKIT_WEB_VIEW(w->webview));
+	return uri != NULL && w->app_origin != NULL && g_str_has_prefix(uri, w->app_origin);
+}
+
+void og_run_js(og_webview *w, const char *script) {
+	if (og_shows_app(w)) {
+		webkit_web_view_evaluate_javascript(WEBKIT_WEB_VIEW(w->webview), script, -1, NULL, NULL, NULL, NULL, NULL);
+	}
+}
+
+// A clicked message text gets the keys, in a frame the page cannot look into.
+// The page is told about Esc, so that it can close the message.
+static gboolean og_on_key(GtkWidget *widget, GdkEventKey *event, gpointer data) {
+	(void)widget;
+	if (event->keyval == GDK_KEY_Escape && (event->state & gtk_accelerator_get_default_mod_mask()) == 0) {
+		og_run_js((og_webview *)data, "window.ogShell && ogShell.escape()");
+	}
+	return FALSE; // everybody else still gets the key
+}
+
+void og_unload(og_webview *w) {
+	webkit_web_view_terminate_web_process(WEBKIT_WEB_VIEW(w->webview));
+}
+
+const char *og_downloads_dir(void) {
+	const char *dir = g_get_user_special_dir(G_USER_DIRECTORY_DOWNLOAD);
+	return dir != NULL ? dir : "";
+}
+
+// Window events for Go: shown, hidden, page process crashed.
+extern void ogWindowHook(void *data, int event);
+
+static void og_on_map(GtkWidget *widget, gpointer data) {
+	ogWindowHook(data, OG_EVENT_SHOWN);
+}
+
+static void og_on_unmap(GtkWidget *widget, gpointer data) {
+	ogWindowHook(data, OG_EVENT_HIDDEN);
+}
+
+static void og_on_web_process_end(WebKitWebView *view, WebKitWebProcessTerminationReason reason, gpointer data) {
+	if (reason != WEBKIT_WEB_PROCESS_TERMINATED_BY_API) {
+		ogWindowHook(data, OG_EVENT_CRASHED);
+	}
+}
+
+// A sign-in page has no controls of the app, so offer the way back.
+static void og_on_load_changed(WebKitWebView *view, WebKitLoadEvent event, gpointer data) {
+	og_webview *w = (og_webview *)data;
+	if (event == WEBKIT_LOAD_COMMITTED) {
+		const char *uri = webkit_web_view_get_uri(view);
+		gtk_widget_set_visible(w->back_bar, uri != NULL && og_is_signin_host(uri));
+	}
+}
+
+static void og_on_back(GtkButton *button, gpointer data) {
+	og_webview *w = (og_webview *)data;
+	char *uri = g_strconcat(w->app_origin, "/?shell=desktop", NULL);
+	webkit_web_view_load_uri(WEBKIT_WEB_VIEW(w->webview), uri);
+	g_free(uri);
 }
 
 typedef struct {
@@ -310,8 +453,12 @@ void og_run(og_webview *w, gboolean show_window) {
 	if (show_window) {
 		og_show(w);
 	} else {
-		gtk_widget_show_all(w->window);
-		gtk_widget_hide(w->window);
+		// Lay the page out in its final size without ever mapping the window.
+		GtkAllocation size = { 0, 0, 0, 0 };
+		gtk_window_get_default_size(GTK_WINDOW(w->window), &size.width, &size.height);
+		gtk_widget_realize(w->window);
+		gtk_widget_get_preferred_size(w->window, NULL, NULL);
+		gtk_widget_size_allocate(w->window, &size);
 	}
 	gtk_main();
 }
@@ -321,6 +468,6 @@ void og_destroy(og_webview *w) {
 		gtk_widget_destroy(w->window);
 		w->window = NULL;
 	}
-	free(w->app_origin);
+	g_free(w->app_origin);
 	free(w);
 }

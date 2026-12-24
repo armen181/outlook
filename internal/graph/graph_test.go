@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -113,10 +114,9 @@ func TestAPIError(t *testing.T) {
 }
 
 func TestListFoldersFollowsPagination(t *testing.T) {
-	page := 0
+	var page atomic.Int32
 	c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
-		page++
-		switch page {
+		switch page.Add(1) {
 		case 1:
 			json.NewEncoder(w).Encode(map[string]any{
 				"value": []Folder{{ID: "f1", DisplayName: "Inbox", ChildFolderCount: 1}},

@@ -30,7 +30,7 @@ func (f *fakeTools) ListMessages(_ context.Context, account, folder, query strin
 	}, nil
 }
 
-func (f *fakeTools) GetMessage(context.Context, string, string) (*MessageInfo, error) {
+func (f *fakeTools) GetMessage(context.Context, string, string, string) (*MessageInfo, error) {
 	return &MessageInfo{ID: "m1", Subject: "Hi", BodyText: "hello"}, nil
 }
 
@@ -71,7 +71,6 @@ func call(t *testing.T, s *Server, method string, params any, headers http.Heade
 }
 
 func newTestServer() *Server {
-	SetWriteEnabled(false)
 	return New(&fakeTools{}, "test", nil)
 }
 
@@ -91,11 +90,21 @@ func TestInitializeAndCapabilities(t *testing.T) {
 	}
 }
 
-func TestUnsupportedProtocolVersion(t *testing.T) {
-	s := newTestServer()
-	res := call(t, s, "initialize", map[string]any{"protocolVersion": "1999-01-01"}, nil)
+func TestProtocolVersionNegotiation(t *testing.T) {
+	for asked, want := range map[string]string{
+		Version2026: Version2026, "2025-11-25": "2025-11-25", Version2025B: Version2025B,
+		// Unknown versions are answered with one the server speaks.
+		"2024-11-05": Version2025C, "1999-01-01": Version2025C,
+	} {
+		res := call(t, newTestServer(), "initialize", map[string]any{"protocolVersion": asked}, nil)
+		result, _ := res["result"].(map[string]any)
+		if result["protocolVersion"] != want {
+			t.Errorf("asked for %s: got %v, want %s", asked, res, want)
+		}
+	}
+	res := call(t, newTestServer(), "tools/list", nil, http.Header{"Mcp-Protocol-Version": {"1999-01-01"}})
 	if res["error"] == nil || res["_status"] != 400 {
-		t.Fatalf("expected a version error, got %v", res)
+		t.Errorf("an unsupported version header must be refused: %v", res)
 	}
 }
 
@@ -112,8 +121,7 @@ func TestToolsListHidesWriteTools(t *testing.T) {
 		t.Errorf("write tools must be hidden while writes are disabled: %v", names)
 	}
 
-	SetWriteEnabled(true)
-	defer SetWriteEnabled(false)
+	s.AllowWrite = true
 	res = call(t, s, "tools/list", nil, nil)
 	if !contains(toolNames(res), "send_email") {
 		t.Errorf("write tools should be listed when enabled: %v", toolNames(res))
@@ -215,4 +223,15 @@ func contains(list []string, want string) bool {
 		}
 	}
 	return false
+}
+
+func TestStructuredContentIsAlwaysAnObject(t *testing.T) {
+	s := newTestServer()
+	for _, tool := range []string{"list_accounts", "list_folders", "list_events", "list_messages"} {
+		res := call(t, s, "tools/call", map[string]any{"name": tool, "arguments": map[string]any{}}, nil)
+		result, _ := res["result"].(map[string]any)
+		if _, ok := result["structuredContent"].(map[string]any); !ok {
+			t.Errorf("%s: structuredContent is %T, which clients of the 2025 versions reject", tool, result["structuredContent"])
+		}
+	}
 }

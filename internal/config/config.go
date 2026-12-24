@@ -115,9 +115,6 @@ func (c *Config) Save() error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		return err
-	}
 	if c.Settings != nil {
 		eff := c.EffectiveSettings()
 		c.Settings = &eff
@@ -127,14 +124,11 @@ func (c *Config) Save() error {
 	if err != nil {
 		return err
 	}
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, p)
+	return WriteFileAtomic(p, data)
 }
 
 // Find resolves an account by name or email ("", "default" and "-" mean the default account).
+// The result is a copy: it stays valid when accounts are added or removed.
 func (c *Config) Find(ref string) (*Account, error) {
 	if len(c.Accounts) == 0 {
 		return nil, fmt.Errorf("no accounts configured, run: outlookgo login <email>")
@@ -143,18 +137,23 @@ func (c *Config) Find(ref string) (*Account, error) {
 		if c.DefaultAccount != "" {
 			for i := range c.Accounts {
 				if strings.EqualFold(c.Accounts[i].Email, c.DefaultAccount) || strings.EqualFold(c.Accounts[i].Name, c.DefaultAccount) {
-					return &c.Accounts[i], nil
+					return c.accountCopy(i), nil
 				}
 			}
 		}
-		return &c.Accounts[0], nil
+		return c.accountCopy(0), nil
 	}
 	for i := range c.Accounts {
 		if strings.EqualFold(c.Accounts[i].Name, ref) || strings.EqualFold(c.Accounts[i].Email, ref) {
-			return &c.Accounts[i], nil
+			return c.accountCopy(i), nil
 		}
 	}
 	return nil, fmt.Errorf("account %q not found", ref)
+}
+
+func (c *Config) accountCopy(i int) *Account {
+	acct := c.Accounts[i]
+	return &acct
 }
 
 // AddOrUpdate inserts or replaces an account keyed by email.
@@ -175,8 +174,9 @@ func (c *Config) AddOrUpdate(a Account) {
 func (c *Config) Remove(ref string) bool {
 	for i := range c.Accounts {
 		if strings.EqualFold(c.Accounts[i].Name, ref) || strings.EqualFold(c.Accounts[i].Email, ref) {
-			c.Accounts = append(c.Accounts[:i], c.Accounts[i+1:]...)
-			if strings.EqualFold(c.DefaultAccount, ref) {
+			removed := c.Accounts[i]
+			c.Accounts = append(c.Accounts[:i:i], c.Accounts[i+1:]...)
+			if strings.EqualFold(c.DefaultAccount, removed.Email) || strings.EqualFold(c.DefaultAccount, removed.Name) {
 				c.DefaultAccount = ""
 				if len(c.Accounts) > 0 {
 					c.DefaultAccount = c.Accounts[0].Email

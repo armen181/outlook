@@ -121,9 +121,6 @@ func (c *Client) ListMessagesPage(ctx context.Context, opts ListOptions) ([]Mess
 
 	q := url.Values{}
 	q.Set("$top", strconv.Itoa(opts.Top))
-	if !c.REST {
-		q.Set("$select", selectFields)
-	}
 
 	if opts.Search != "" {
 		q.Set("$search", `"`+strings.ReplaceAll(opts.Search, `"`, `\"`)+`"`)
@@ -139,12 +136,12 @@ func (c *Client) ListMessagesPage(ctx context.Context, opts ListOptions) ([]Mess
 		}
 	}
 
-	path := "/me/mailFolders/" + url.PathEscape(folder) + "/messages?" + q.Encode()
+	path := "/me/mailFolders/" + url.PathEscape(folder) + "/messages"
 	var page struct {
 		Value    []Message `json:"value"`
 		NextLink string    `json:"@odata.nextLink"`
 	}
-	if err := c.do(ctx, http.MethodGet, path, nil, &page); err != nil {
+	if err := c.getSelected(ctx, path, q, selectFields, nil, &page); err != nil {
 		return nil, "", err
 	}
 	return page.Value, page.NextLink, nil

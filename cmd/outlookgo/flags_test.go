@@ -84,12 +84,6 @@ func TestParseInterspersed(t *testing.T) {
 	}
 }
 
-func TestStripHTMLMain(t *testing.T) {
-	if got := stripHTML("<p>a</p><br/>b"); strings.Contains(got, "<") || !strings.Contains(got, "a") {
-		t.Errorf("stripHTML = %q", got)
-	}
-}
-
 func TestHeaderAddress(t *testing.T) {
 	if got := headerAddress(nil); got != "" {
 		t.Errorf("nil = %q", got)

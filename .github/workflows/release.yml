@@ -83,6 +83,7 @@ jobs:
   try:
     needs: build
     strategy:
+      fail-fast: false # show the result of every system
       matrix:
         include:
           - os: ubuntu-24.04
@@ -106,7 +107,7 @@ jobs:
           OUTLOOKGO_CONFIG_DIR: ${{ runner.temp }}/config
         run: |
           case "$ARCHIVE" in
-            *.zip) unzip -q dist/outlookgo-*-"$ARCHIVE" ;;
+            *.zip) 7z x dist/outlookgo-*-"$ARCHIVE" ;; # Windows has no unzip
             *) tar -xzf dist/outlookgo-*-"$ARCHIVE" ;;
           esac
           cd outlookgo-*/

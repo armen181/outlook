@@ -4,10 +4,11 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"outlookgo/internal/config"
 	"outlookgo/internal/graph"
 	"outlookgo/internal/imapmail"
 	"strconv"
-	"strings"
+	"sync"
 )
 
 type actionRequest struct {
@@ -41,13 +42,13 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) {
 
 	if isGraph(acct) {
 		client := graph.NewClient(*acct)
-		for _, id := range req.IDs {
-			if err := graphAction(ctx, client, id, req.Action, req.Dest); err != nil {
-				writeErr(w, http.StatusBadGateway, err)
-				return
-			}
+		err := graphActions(ctx, client, req)
+		// Part of the messages may have been changed before an error.
+		s.afterAction(acct, req.Folder, req.IDs, req.Action)
+		if err != nil {
+			writeErr(w, http.StatusBadGateway, err)
+			return
 		}
-		s.invalidateMailCaches(acct.Key(), req.IDs)
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 		return
 	}
@@ -78,15 +79,15 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) {
 			err = c.Move(mbox, uids, req.Dest)
 		}
 	case "delete":
-		err = c.Delete(mbox, uids, false)
+		err = c.Delete(mbox, uids, req.Dest == "permanent")
 	case "archive":
-		if dest, ferr := findSpecial(c, "archive"); ferr != nil {
+		if dest, ferr := c.SpecialFolder(imapmail.KindArchive); ferr != nil {
 			err = ferr
 		} else {
 			err = c.Move(mbox, uids, dest)
 		}
 	case "junk":
-		if dest, ferr := findSpecial(c, "junk"); ferr != nil {
+		if dest, ferr := c.SpecialFolder(imapmail.KindJunk); ferr != nil {
 			err = ferr
 		} else {
 			err = c.Move(mbox, uids, dest)
@@ -94,19 +95,54 @@ func (s *Server) handleAction(w http.ResponseWriter, r *http.Request) {
 	default:
 		err = fmt.Errorf("unknown action %q", req.Action)
 	}
+	s.afterAction(acct, req.Folder, req.IDs, req.Action)
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err)
 		return
 	}
-	s.invalidateMailCaches(acct.Key(), req.IDs)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-// invalidateMailCaches drops list caches (flags/moves changed them) and the
-// bodies of the messages that were acted on.
-func (s *Server) invalidateMailCaches(accountKey string, ids []string) {
-	s.invalidateMessageLists(accountKey)
-	s.invalidateMessages(accountKey, ids...)
+// afterAction brings the caches in line with changed messages. Marking one as
+// read keeps its offline copy; moved or deleted messages are forgotten.
+func (s *Server) afterAction(acct *config.Account, folder string, ids []string, action string) {
+	s.invalidateMessageLists(acct.Key())
+	for _, id := range ids {
+		key := bodyKey(acct, folder, id)
+		if action != "read" && action != "unread" {
+			s.invalidateMessages(acct.Key(), key)
+			continue
+		}
+		path := s.mailCachePath(bodyCacheName(acct.Key(), key))
+		if detail, _, ok := cacheRead[messageDetail](path); ok {
+			detail.Read = action == "read"
+			_ = cacheWrite(path, detail)
+		}
+	}
+}
+
+// graphActions applies the action to all messages, a few at a time, and
+// returns the first error.
+func graphActions(ctx context.Context, client *graph.Client, req actionRequest) error {
+	const parallel = 4 // the limit of concurrent requests per mailbox
+	var (
+		wg    sync.WaitGroup
+		once  sync.Once
+		first error
+		slots = make(chan struct{}, parallel)
+	)
+	for _, id := range req.IDs {
+		slots <- struct{}{}
+		wg.Add(1)
+		go func() {
+			defer func() { <-slots; wg.Done() }()
+			if err := graphAction(ctx, client, id, req.Action, req.Dest); err != nil {
+				once.Do(func() { first = err })
+			}
+		}()
+	}
+	wg.Wait()
+	return first
 }
 
 func graphAction(ctx context.Context, client *graph.Client, id, action, dest string) error {
@@ -136,39 +172,4 @@ func graphAction(ctx context.Context, client *graph.Client, id, action, dest str
 	default:
 		return fmt.Errorf("unknown action %q", action)
 	}
-}
-
-// findSpecial resolves archive/junk mailboxes for IMAP accounts.
-func findSpecial(c *imapmail.Client, kind string) (string, error) {
-	folders, err := c.Folders()
-	if err != nil {
-		return "", err
-	}
-	match := func(attrs []string, names []string) bool {
-		for _, a := range attrs {
-			for _, want := range names {
-				if strings.EqualFold(a, want) {
-					return true
-				}
-			}
-		}
-		return false
-	}
-	for _, f := range folders {
-		attrs := make([]string, 0, len(f.Attrs))
-		for _, a := range f.Attrs {
-			attrs = append(attrs, string(a))
-		}
-		switch kind {
-		case "archive":
-			if match(attrs, []string{`\Archive`, `\All`}) || strings.EqualFold(f.Name, "Archive") || strings.EqualFold(f.Name, "All Mail") {
-				return f.Name, nil
-			}
-		case "junk":
-			if match(attrs, []string{`\Junk`}) || strings.EqualFold(f.Name, "Junk") || strings.EqualFold(f.Name, "Junk Email") || strings.EqualFold(f.Name, "Spam") {
-				return f.Name, nil
-			}
-		}
-	}
-	return "", fmt.Errorf("no %s folder found for this account", kind)
 }

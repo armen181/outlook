@@ -12,10 +12,13 @@ GTK/WebKitGTK.
 **Mail**
 - Folder chips with unread counts (Inbox-first), newest-first list with avatars,
   unread markers, attachment icons and preview text
-- Reading pane with **rendered HTML** (sandboxed), attachments with save,
-  open-in-Outlook link, mark-read-on-open
+- Reading pane with **rendered HTML** (sandboxed), embedded pictures,
+  attachments with save, open-in-Outlook link, mark-read-on-open (optional)
+- Pictures from the internet stay blocked until you ask for them
 - Reply / reply-all / forward, move, archive, delete (with confirmation),
-  multi-select actions, search, infinite scroll
+  search, infinite scroll
+- Select several messages: click the picture of the sender, Shift+click for a
+  range, or press Space, then move, archive, delete or mark them together
 - **Recipient autocomplete** built from your own mailbox (no extra permissions)
 - Compose with a rich editor (formatting, links, inline images, HTML source),
   attachments, signature, Cc/Bcc and draft autosave
@@ -29,7 +32,8 @@ GTK/WebKitGTK.
 **Shell**
 - System tray (open, sync now, settings, quit), desktop notifications with
   sound, close-to-tray by default, XDG desktop entry (`--install`)
-- Light/dark themes, keyboard shortcuts (Ctrl+N/F/R, Delete, R, A, Space, Esc)
+- Light/dark themes and complete keyboard control — press `?` for the list
+- Light on resources: the page is unloaded while the app sits in the tray
 
 **Accounts & AI**
 - Microsoft 365 / Outlook.com (OAuth device code or browser), IMAP/SMTP with
@@ -48,6 +52,25 @@ GTK/WebKitGTK.
 | ![Compose](docs/screenshots/compose.png) | ![Recipient suggestions](docs/screenshots/compose-suggest.png) |
 
 ## Install
+
+Every release on GitHub has ready-made files:
+
+| System | File name ends with | Contents |
+|---|---|---|
+| Linux | `linux-amd64.tar.gz` | desktop app, web app, command line |
+| Linux on ARM | `linux-arm64.tar.gz` | web app, command line |
+| Windows | `windows-amd64.zip`, `windows-arm64.zip` | web app, command line |
+| macOS | `macos-arm64.tar.gz` (Apple chip), `macos-amd64.tar.gz` (Intel) | web app, command line |
+
+On Linux unpack the archive and run `./install.sh`. On Windows and macOS open a
+terminal in the unpacked folder and run `outlookgo serve` (`.\outlookgo serve`,
+`./outlookgo serve`): the app opens in your browser. The desktop window with
+tray icon and notifications exists for Linux only.
+
+The Windows and macOS programs are not signed. macOS refuses to start them until
+`xattr -d com.apple.quarantine outlookgo` was run in the unpacked folder.
+
+### From source
 
 Requires Go 1.26+; the desktop build needs GTK 3 and WebKitGTK 4.1 dev packages.
 
@@ -79,7 +102,7 @@ make check            # gofmt, go vet, tests
 ```
 
 Binaries land in `./outlookgo` and `./outlookgo-desktop`; `make dist` writes
-release tarballs into `dist/`.
+the release archives for all systems into `dist/`.
 
 ## Quick start
 
@@ -137,6 +160,7 @@ outlookgo mark    [account] <id|uid> [--unread]
 outlookgo calendars | events [--from date] [--to date] [--top 100]
 outlookgo event-new --subject S --start "2026-02-01 14:00" [--end ...]
                     [--all-day] [--location L] [--body B] [--attendees a@b,c@d]
+                    # with --all-day, --end is the last day of the event
 outlookgo event-update <id> [--subject ...] [--start ...] [--end ...]
 outlookgo event-rm <id> | event-respond <id> --accept|--decline|--tentative
 
@@ -154,7 +178,7 @@ real mailbox names).
 - [AI access (MCP)](docs/mcp.md) — tools, security model, connecting agents
 - [Security](docs/security.md) — threat model and hardening
 - [Troubleshooting](docs/troubleshooting.md) — approval walls, AADSTS errors, sign-in
-- [Development](docs/development.md) — tests, CI, project layout
+- [Development](docs/development.md) — tests, releases, project layout
 
 ## Status
 

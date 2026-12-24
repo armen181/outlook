@@ -54,7 +54,7 @@ func runAppWindowScenario() int {
 	defer cancel()
 	srv := server.New(cfg)
 
-	w := New("app-window-test", 1100, 760, false)
+	w := New("app-window-test", 1100, 760, Options{})
 	defer w.Destroy()
 	w.SetAppOrigin("outlookgo://app")
 	w.SetSchemeHandler(srv.SchemeHandler(ctx))

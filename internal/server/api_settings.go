@@ -28,7 +28,8 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		s.cfgMu.Lock()
 		// Partial payloads merge over the current settings.
-		incoming := s.cfg.EffectiveSettings()
+		old := s.cfg.EffectiveSettings()
+		incoming := old
 		incoming.ApplyJSON(raw)
 		// Enabling AI access without a token mints one.
 		if genErr := ensureMCPToken(&incoming); genErr != nil {
@@ -41,12 +42,12 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) {
 		}
 		saved := s.cfg.EffectiveSettings()
 		s.cfgMu.Unlock()
-		if s.mcpToggle != nil {
-			s.mcpToggle(saved.MCP.Enabled)
-		}
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err)
 			return
+		}
+		if s.settingsHook != nil {
+			s.settingsHook(old, saved)
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "settings": saved})
 

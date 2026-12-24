@@ -6,6 +6,15 @@ import (
 	"time"
 )
 
+// StartBackground runs the periodic work every host of the app needs (the web
+// server and the desktop shell): cache housekeeping and calendar sync.
+func (s *Server) StartBackground(ctx context.Context) {
+	go func() {
+		s.pruneMailCache()
+		s.backgroundSync(ctx)
+	}()
+}
+
 func (s *Server) backgroundSync(ctx context.Context) {
 	ticker := time.NewTicker(s.syncInterval)
 	defer ticker.Stop()
@@ -32,7 +41,7 @@ func (s *Server) syncAllCalendars(ctx context.Context) {
 		// calendar opens from cache instead of waiting for a fetch.
 		now := time.Now()
 		from := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, time.Local).AddDate(0, 0, -7)
-		_, _, _ = s.fetchCalendarRange(ctx, a, from, from.AddDate(0, 2, 7), true)
+		_, _, _ = s.fetchCalendarRange(ctx, a, from, from.AddDate(0, 2, 7))
 		cancel()
 	}
 }

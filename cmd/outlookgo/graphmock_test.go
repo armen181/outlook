@@ -75,6 +75,8 @@ func (m *graphMock) handle(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	case strings.HasPrefix(path, "/me/events/") && r.Method == http.MethodPost:
 		w.WriteHeader(http.StatusAccepted)
+	case path == "/me/events/allday1":
+		io.WriteString(w, `{"id":"allday1","isAllDay":true}`)
 	case strings.HasPrefix(path, "/me/events/"):
 		io.WriteString(w, sampleEventJSON())
 	case strings.HasPrefix(path, "/me/messages/"):

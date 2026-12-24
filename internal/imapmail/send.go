@@ -7,10 +7,44 @@ import (
 	"net/smtp"
 	"outlookgo/internal/config"
 	"strings"
+	"time"
 )
+
+// smtpTimeout limits connecting and each server reply; sendTimeout the whole
+// delivery including the upload of attachments.
+var (
+	smtpTimeout = 30 * time.Second
+	sendTimeout = 10 * time.Minute
+)
+
+// envelope returns the bare sender and recipient addresses.
+func envelope(msg Outgoing) (from string, rcpt []string, err error) {
+	senders, err := parseAddressList([]string{msg.From})
+	if err != nil {
+		return "", nil, err
+	}
+	all, err := parseAddressList(append(append(append([]string{}, msg.To...), msg.Cc...), msg.Bcc...))
+	if err != nil {
+		return "", nil, err
+	}
+	for _, a := range all {
+		rcpt = append(rcpt, a.Address)
+	}
+	return senders[0].Address, dedupeAddresses(rcpt), nil
+}
 
 // Send delivers a message over SMTP using implicit TLS (465) or STARTTLS.
 func Send(acct config.Account, secret Secret, msg Outgoing) error {
+	// Problems with the message surface before anything is transmitted.
+	from, recipients, err := envelope(msg)
+	if err != nil {
+		return err
+	}
+	raw, err := BuildMIME(msg)
+	if err != nil {
+		return err
+	}
+
 	host := acct.SMTPHost
 	port := acct.SMTPPort
 	if port == 0 {
@@ -20,17 +54,18 @@ func Send(acct config.Account, secret Secret, msg Outgoing) error {
 	tlsConfig := &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12}
 
 	var conn net.Conn
-	var err error
-	implicitTLS := port == 465 || acct.SMTPImplicitTLS
-	if implicitTLS {
-		conn, err = tls.Dial("tcp", addr, tlsConfig)
+	dialer := &net.Dialer{Timeout: smtpTimeout}
+	implicit := implicitTLS(&acct, port)
+	if implicit {
+		conn, err = tls.DialWithDialer(dialer, "tcp", addr, tlsConfig)
 	} else {
-		conn, err = net.Dial("tcp", addr)
+		conn, err = dialer.Dial("tcp", addr)
 	}
 	if err != nil {
 		return fmt.Errorf("connect %s: %w", addr, err)
 	}
 
+	_ = conn.SetDeadline(time.Now().Add(smtpTimeout))
 	client, err := smtp.NewClient(conn, host)
 	if err != nil {
 		conn.Close()
@@ -38,7 +73,7 @@ func Send(acct config.Account, secret Secret, msg Outgoing) error {
 	}
 	defer client.Close()
 
-	if !implicitTLS {
+	if !implicit {
 		if ok, _ := client.Extension("STARTTLS"); ok {
 			if err := client.StartTLS(tlsConfig); err != nil {
 				return fmt.Errorf("starttls: %w", err)
@@ -60,20 +95,16 @@ func Send(acct config.Account, secret Secret, msg Outgoing) error {
 		}
 	}
 
-	if err := client.Mail(msg.From); err != nil {
+	_ = conn.SetDeadline(time.Now().Add(sendTimeout))
+	if err := client.Mail(from); err != nil {
 		return err
 	}
-	all := append(append(append([]string{}, msg.To...), msg.Cc...), msg.Bcc...)
-	for _, rcpt := range all {
+	for _, rcpt := range recipients {
 		if err := client.Rcpt(rcpt); err != nil {
-			return err
+			return fmt.Errorf("recipient %s: %w", rcpt, err)
 		}
 	}
 	wc, err := client.Data()
-	if err != nil {
-		return err
-	}
-	raw, err := BuildMIME(msg)
 	if err != nil {
 		return err
 	}
@@ -114,4 +145,10 @@ func (a *xoauth2SMTP) Next(fromServer []byte, more bool) ([]byte, error) {
 		return nil, fmt.Errorf("XOAUTH2: server rejected the token: %s", strings.TrimSpace(string(fromServer)))
 	}
 	return nil, nil
+}
+
+// implicitTLS tells whether the connection is encrypted from the first byte.
+// Port 587 never is (RFC 6409); accounts were stored with the option set anyway.
+func implicitTLS(acct *config.Account, port int) bool {
+	return port == 465 || (acct.SMTPImplicitTLS && port != 587)
 }

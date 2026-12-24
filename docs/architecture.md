@@ -41,8 +41,13 @@ and serving nothing but `/mcp` behind a bearer token.
 
 There is one UI: the desktop window and `serve` load the same embedded assets,
 so features, styling and behaviour cannot drift. `internal/webview`'s
-end-to-end test drives the real window over the scheme (mail list, HTML reader,
-calendar, infinite scroll, recipient autocomplete, account flows).
+end-to-end tests drive the real window over the scheme (mail list, HTML reader,
+calendar, composer, selection, shortcuts, account flows).
+
+The page is plain JavaScript without a build step: `core.js` (API, dialogs,
+helpers), `settings.js`, `login.js`, `mail.js`, `compose.js`, `calendar.js` and
+`app.js` (views, keyboard, startup). The scripts share one scope and load in
+this order. The desktop shell talks to the page only through `window.ogShell`.
 
 ## Caching
 
@@ -51,13 +56,34 @@ listings, message bodies and calendar ranges on disk
 (`<config>/cache/`):
 
 - **Serve from cache for** (`mail.cacheMinutes`, default 5) — listings are
-  served from disk inside this window; after it expires the stale copy is
-  returned immediately while a background refresh runs (the UI shows
-  “Updating…”). `0` disables caching.
+  served from disk inside this window and fetched again after it. The calendar
+  shows the old copy meanwhile (“Updating calendar…”). Without a connection, or
+  with an expired sign-in, the old copy is shown with the reason. `0` disables
+  caching.
 - **Keep message copies** (`mail.offlineDays`, default 30) — opened messages
-  stay readable offline.
-- Searches always go live; actions invalidate the affected caches; files
-  untouched for 120 days are pruned at startup.
+  stay readable offline, including the pictures embedded in them.
+- Searches always go live; actions invalidate the affected caches (marking as
+  read only updates the copy), and a listing requested before an action is not
+  stored after it. Listings that were not refreshed for 30 days are
+  pruned at startup. Signing out removes everything stored for the account.
+
+Listings request only the fields a row shows. Message texts are transferred
+when a message is opened.
+
+## Memory and CPU
+
+- **Hidden window** — five minutes after the window was hidden, the page and its
+  web process are discarded, which frees most of the app's memory
+  (`desktop.freeMemory`). Tray, notifications and AI access keep running; the
+  page returns to the same view when the window is shown. It is kept while a
+  dialog, a draft or a selection is open. Started minimized, the app does not
+  load the page at all.
+- **Hardware acceleration** is off by default (`desktop.hardwareAcceleration`,
+  applied at the next start): the page consists of text and lists, and
+  compositing on the graphics card costs more memory than it saves CPU.
+- Rows outside the visible part of the list are neither laid out nor painted,
+  refreshing changes only the rows that differ, and nothing polls while the
+  window is hidden except the mail watcher.
 
 ## Packages
 
@@ -65,6 +91,7 @@ listings, message bodies and calendar ranges on disk
 internal/auth      OAuth flows (device code, PKCE, app redirect), token store
 internal/graph     Microsoft Graph client + legacy Outlook REST v2 client
 internal/imapmail  IMAP/SMTP client with OAuth or password auth
+internal/mailhtml  text and picture references of HTML messages
 internal/server    HTTP API, in-process handlers, scheme handler, MCP endpoint,
                    caching, security middleware, embedded UI (assets/)
 internal/notify    org.freedesktop.Notifications over D-Bus + sound
@@ -80,6 +107,6 @@ cmd/outlookgo-desktop  desktop shell: window, tray, watcher, single instance
   configured interval using the in-process handler (no HTTP self-calls) and
   raises notifications with sound; calendar reminders use
   `notifications.calendarMinutes`.
-- Calendar sync: the server syncs every 5 minutes (configurable) into the
-  cache, so opening the calendar never waits on the network.
-- The UI refreshes on its own timer (`mail.refreshSeconds`).
+- Calendar sync: the server syncs every 5 minutes into the cache, so opening
+  the calendar never waits on the network.
+- The UI refreshes on its own timer (`mail.refreshSeconds`) while it is visible.

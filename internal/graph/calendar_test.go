@@ -37,18 +37,18 @@ func TestEventTimeString(t *testing.T) {
 	start := NewDateTimeTimeZone(time.Date(2026, 2, 1, 9, 0, 0, 0, time.UTC))
 	end := NewDateTimeTimeZone(time.Date(2026, 2, 1, 10, 30, 0, 0, time.UTC))
 	ev := &Event{Start: start, End: end}
-	if got := EventTimeString(ev); !strings.Contains(got, "09:00-10:30") {
+	if got := eventTimeString(ev, time.UTC); !strings.Contains(got, "09:00-10:30") {
 		t.Errorf("same-day = %q", got)
 	}
 	multi := &Event{Start: start, End: NewDateTimeTimeZone(time.Date(2026, 2, 3, 10, 0, 0, 0, time.UTC))}
-	if got := EventTimeString(multi); !strings.Contains(got, " - ") {
+	if got := eventTimeString(multi, time.UTC); !strings.Contains(got, " - ") {
 		t.Errorf("multi-day = %q", got)
 	}
 	allDay := &Event{Start: start, End: end, IsAllDay: true}
-	if got := EventTimeString(allDay); !strings.Contains(got, "all day") {
+	if got := eventTimeString(allDay, time.UTC); !strings.Contains(got, "all day") {
 		t.Errorf("all-day = %q", got)
 	}
-	if got := EventTimeString(&Event{}); got != "" {
+	if got := eventTimeString(&Event{}, time.UTC); got != "" {
 		t.Errorf("zero = %q", got)
 	}
 }

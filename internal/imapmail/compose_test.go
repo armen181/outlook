@@ -23,8 +23,8 @@ func TestBuildMIMEVariants(t *testing.T) {
 			t.Fatal(err)
 		}
 		s := string(raw)
-		if !strings.Contains(s, "Bcc:") || !strings.Contains(s, "secret@d.com") {
-			t.Error("Bcc header missing")
+		if strings.Contains(strings.ToLower(s), "bcc:") || strings.Contains(s, "secret@d.com") {
+			t.Error("the blind-copy recipient is visible in the transmitted message")
 		}
 		if !strings.Contains(s, "hi there") {
 			t.Error("plain-text alternative not derived from HTML")

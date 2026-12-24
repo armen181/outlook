@@ -6,10 +6,12 @@ import (
 	"context"
 	"crypto/tls"
 	"fmt"
+	"mime"
 	"net"
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapclient"
+	"github.com/emersion/go-message/charset"
 
 	"outlookgo/internal/auth"
 	"outlookgo/internal/config"
@@ -69,11 +71,11 @@ func connect(acct config.Account, secret Secret, dial dialFunc) (*Client, error)
 		useStartTLS := acct.StartTLS || port == 143
 		if useStartTLS {
 			dial = func(addr string, tc *tls.Config) (*imapclient.Client, error) {
-				return imapclient.DialStartTLS(addr, &imapclient.Options{TLSConfig: tc})
+				return imapclient.DialStartTLS(addr, clientOptions(tc))
 			}
 		} else {
 			dial = func(addr string, tc *tls.Config) (*imapclient.Client, error) {
-				return imapclient.DialTLS(addr, &imapclient.Options{TLSConfig: tc})
+				return imapclient.DialTLS(addr, clientOptions(tc))
 			}
 		}
 	}
@@ -95,6 +97,11 @@ func connect(acct config.Account, secret Secret, dial dialFunc) (*Client, error)
 	}
 
 	return &Client{acct: acct, c: c, caps: c.Caps()}, nil
+}
+
+// clientOptions decodes subjects and names in any charset, not only UTF-8.
+func clientOptions(tc *tls.Config) *imapclient.Options {
+	return &imapclient.Options{TLSConfig: tc, WordDecoder: &mime.WordDecoder{CharsetReader: charset.Reader}}
 }
 
 func usernameFor(acct config.Account) string {

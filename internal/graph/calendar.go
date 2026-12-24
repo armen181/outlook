@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -86,9 +85,11 @@ type Event struct {
 	ResponseStatus *ResponseStatus    `json:"responseStatus,omitempty"`
 	WebLink        string             `json:"webLink,omitempty"`
 	OnlineMeeting  *OnlineMeetingInfo `json:"onlineMeeting,omitempty"`
-	Categories     []string           `json:"categories,omitempty"`
-	ShowAs         string             `json:"showAs,omitempty"`
-	SeriesMasterID string             `json:"seriesMasterId,omitempty"`
+	// OnlineMeetingURL is all the legacy Outlook REST API reports.
+	OnlineMeetingURL string   `json:"onlineMeetingUrl,omitempty"`
+	Categories       []string `json:"categories,omitempty"`
+	ShowAs           string   `json:"showAs,omitempty"`
+	SeriesMasterID   string   `json:"seriesMasterId,omitempty"`
 }
 
 // Calendar is a Graph calendar resource.
@@ -104,6 +105,15 @@ type Calendar struct {
 
 const eventSelect = "id,subject,bodyPreview,body,start,end,isAllDay,isCancelled,location,locations," +
 	"organizer,attendees,responseStatus,webLink,onlineMeeting,categories,showAs,seriesMasterId"
+
+// Fields shown in calendar views. Bodies are left out: they are by far the
+// largest part of an event and only the preview is displayed. The legacy API
+// has no onlineMeeting object, only the link.
+const (
+	eventSummarySelect = "id,subject,bodyPreview,start,end,isAllDay,isCancelled,location," +
+		"organizer,attendees,responseStatus,webLink,onlineMeetingUrl"
+	graphSummarySelect = eventSummarySelect + ",onlineMeeting"
+)
 
 const preferUTC = `outlook.timezone="UTC"`
 
@@ -131,6 +141,22 @@ func (c *Client) ListCalendars(ctx context.Context) ([]Calendar, error) {
 // CalendarView lists events between from and to (inclusive), expanded from
 // recurring series, newest ordering by start time.
 func (c *Client) CalendarView(ctx context.Context, from, to time.Time, top int) ([]Event, error) {
+	if c.REST {
+		return c.calendarView(ctx, from, to, top, eventSummarySelect+",body,locations,categories,showAs,seriesMasterId")
+	}
+	return c.calendarView(ctx, from, to, top, eventSelect)
+}
+
+// CalendarSummaries is CalendarView without the event bodies.
+func (c *Client) CalendarSummaries(ctx context.Context, from, to time.Time, top int) ([]Event, error) {
+	fields := graphSummarySelect
+	if c.REST {
+		fields = eventSummarySelect
+	}
+	return c.calendarView(ctx, from, to, top, fields)
+}
+
+func (c *Client) calendarView(ctx context.Context, from, to time.Time, top int, fields string) ([]Event, error) {
 	if top <= 0 || top > 1000 {
 		top = 200
 	}
@@ -140,21 +166,25 @@ func (c *Client) CalendarView(ctx context.Context, from, to time.Time, top int) 
 	q.Set("endDateTime", to.UTC().Format(time.RFC3339))
 	q.Set("$top", strconv.Itoa(top))
 	if !c.REST {
-		q.Set("$select", eventSelect)
 		q.Set("$orderby", "start/dateTime")
 	}
-	path := "/me/calendarView?" + q.Encode()
 	headers := map[string]string{"Prefer": preferUTC}
-	for path != "" {
+	for next, first := "", true; first || next != ""; first = false {
 		var page struct {
 			Value    []Event `json:"value"`
 			NextLink string  `json:"@odata.nextLink"`
 		}
-		if err := c.doH(ctx, http.MethodGet, path, headers, nil, &page); err != nil {
+		var err error
+		if first {
+			err = c.getSelected(ctx, "/me/calendarView", q, fields, headers, &page)
+		} else {
+			err = c.doH(ctx, http.MethodGet, next, headers, nil, &page)
+		}
+		if err != nil {
 			return nil, err
 		}
 		out = append(out, page.Value...)
-		path = page.NextLink
+		next = page.NextLink
 	}
 	return out, nil
 }
@@ -234,48 +264,4 @@ func (c *Client) RespondEvent(ctx context.Context, id, response, comment string,
 		body = pascalizeMap(body)
 	}
 	return c.do(ctx, http.MethodPost, "/me/events/"+url.PathEscape(id)+"/"+action, body, nil)
-}
-
-// EventTimeString renders an event range for display.
-func EventTimeString(ev *Event) string {
-	start := ev.Start.Time()
-	end := ev.End.Time()
-	if start.IsZero() {
-		return ""
-	}
-	if ev.IsAllDay {
-		return start.Format("Mon 02 Jan 2006") + " (all day)"
-	}
-	if start.Year() == end.Year() && start.YearDay() == end.YearDay() {
-		return start.Format("Mon 02 Jan 2006 15:04") + "-" + end.Format("15:04")
-	}
-	return start.Format("Mon 02 Jan 2006 15:04") + " - " + end.Format("Mon 02 Jan 2006 15:04")
-}
-
-// ParseWhen parses user-friendly date/time input into a local time.
-// Accepted: RFC3339, "2006-01-02 15:04", "2006-01-02T15:04", "2006-01-02 15:04:05",
-// "2006-01-02", "15:04" (today).
-func ParseWhen(s string, now time.Time) (time.Time, error) {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return time.Time{}, fmt.Errorf("empty date/time")
-	}
-	layouts := []string{
-		time.RFC3339,
-		"2006-01-02 15:04:05",
-		"2006-01-02 15:04",
-		"2006-01-02T15:04",
-		"2006-01-02",
-	}
-	for _, layout := range layouts {
-		if t, err := time.ParseInLocation(layout, s, time.Local); err == nil {
-			return t, nil
-		}
-	}
-	for _, layout := range []string{"15:04:05", "15:04"} {
-		if t, err := time.ParseInLocation(layout, s, time.Local); err == nil {
-			return time.Date(now.Year(), now.Month(), now.Day(), t.Hour(), t.Minute(), t.Second(), 0, time.Local), nil
-		}
-	}
-	return time.Time{}, fmt.Errorf("cannot parse %q (try 2026-01-31 14:00 or 14:00)", s)
 }

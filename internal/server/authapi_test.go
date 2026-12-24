@@ -94,7 +94,7 @@ func TestAuthPKCEFlowThroughAPI(t *testing.T) {
 	req.Host = "127.0.0.1:8484"
 	rec := httptest.NewRecorder()
 	s.Handler().ServeHTTP(rec, req)
-	if rec.Code != http.StatusFound || rec.Header().Get("Location") != "/?login=complete" {
+	if rec.Code != http.StatusFound || !strings.HasPrefix(rec.Header().Get("Location"), "/?login=complete&account=") {
 		t.Fatalf("callback code=%d location=%q", rec.Code, rec.Header().Get("Location"))
 	}
 

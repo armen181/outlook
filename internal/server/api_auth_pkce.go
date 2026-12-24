@@ -6,6 +6,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/url"
 	"outlookgo/internal/auth"
 	"strconv"
 	"time"
@@ -27,27 +28,18 @@ func (s *Server) handleAuthPKCEStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.applyDefaultClient(&acct)
-	// Microsoft's own app identities register no loopback redirect, so a
-	// browser callback can never complete: use the device code flow instead.
-	if !auth.SupportsLoopbackRedirect(acct.ClientID) {
+	// The redirect must come back to this server, and Entra accepts only the
+	// loopback root path (http://localhost:<port>/) for public clients. The
+	// desktop window has no port, and Microsoft's own app identities register no
+	// loopback redirect: both use the device code flow instead.
+	port := requestPort(r)
+	if port == 0 || !auth.SupportsLoopbackRedirect(acct.ClientID) {
 		dc, sess, err := s.newDeviceSession(r.Context(), acct)
 		if err != nil {
 			writeErr(w, http.StatusBadGateway, err)
 			return
 		}
 		writeDeviceStart(w, sess, dc)
-		return
-	}
-	// The redirect must come back to this server. Entra accepts only the
-	// loopback root path (http://localhost:<port>/) for public clients.
-	_, portStr, err := net.SplitHostPort(r.Host)
-	if err != nil || portStr == "" {
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("the app must be reached on a loopback port for browser sign-in"))
-		return
-	}
-	port, err := strconv.Atoi(portStr)
-	if err != nil || port <= 0 {
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("the app must be reached on a loopback port for browser sign-in"))
 		return
 	}
 	redirectURI := auth.DefaultLoopbackRedirect(port)
@@ -74,6 +66,19 @@ func (s *Server) handleAuthPKCEStart(w http.ResponseWriter, r *http.Request) {
 		"authUrl":  authURL,
 		"redirect": redirectURI,
 	})
+}
+
+// requestPort is the port the browser used to reach the app (0 = none).
+func requestPort(r *http.Request) int {
+	_, portStr, err := net.SplitHostPort(r.Host)
+	if err != nil {
+		return 0
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 0 {
+		return 0
+	}
+	return port
 }
 
 // handlePKCECallback completes a browser sign-in that redirected back to "/".
@@ -115,6 +120,6 @@ func (s *Server) handlePKCECallback(w http.ResponseWriter, r *http.Request) bool
 	}
 	s.rememberFallbackClient(sess)
 	s.setAuthSessionState(sess.id, "complete", "")
-	http.Redirect(w, r, "/?login=complete", http.StatusFound)
+	http.Redirect(w, r, "/?login=complete&account="+url.QueryEscape(sess.account.Email), http.StatusFound)
 	return true
 }

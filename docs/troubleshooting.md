@@ -27,6 +27,14 @@ account (adding a second one). On a first run there is nothing to go back to.
 
 ## Mail and calendar
 
+**Pictures are missing in a message** — pictures from the internet are not
+loaded by default. Use *Show pictures* in the message, or *Settings → Mail →
+Load pictures from the internet*.
+
+**Creating or answering events fails with “access denied”** — accounts that
+were added with an earlier version may lack the calendar permission. Sign in
+again (*account menu → Add account* with the same address).
+
 **Empty calendar on first open** — the range is fetched once; afterwards it is
 served from the cache instantly and refreshed in the background (watch for the
 “Updating calendar…” note).
@@ -34,8 +42,9 @@ served from the cache instantly and refreshed in the background (watch for the
 **Messages appear stale** — adjust *Settings → Mail → Serve from cache for*
 (lower it, or set `0` to always fetch). The refresh button bypasses the cache.
 
-**Attachments do not download in the browser build** — downloads go through the
-app UI; in `serve` mode they are regular browser downloads.
+**Where are saved attachments?** — the desktop app saves them to your downloads
+folder and offers to open it. With `outlookgo serve` they are regular browser
+downloads.
 
 ## Desktop app
 
@@ -46,6 +55,13 @@ single-instance and the tray icon is the way back in. Check
 
 **No tray icon** — some desktops need a StatusNotifierItem host (KDE, GNOME
 with an extension, Waybar, …). Start with `--no-tray` if it misbehaves.
+
+**Scrolling is not smooth** — switch on *Settings → Desktop app → Hardware
+acceleration* and restart the app.
+
+**The window needs a moment to appear after a long time in the tray** — its page
+was unloaded to free memory. Switch off *Settings → Desktop app → Free memory
+while hidden* to keep it.
 
 **Reset the app** — quit it and remove `~/.config/outlookgo/` (this deletes
 accounts, tokens and cache).

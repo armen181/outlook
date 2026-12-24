@@ -68,8 +68,8 @@ func TestFoldersMessagesAndDetailGraph(t *testing.T) {
 	if code != 200 || len(body["folders"].([]any)) != 2 {
 		t.Fatalf("folders code=%d body=%v", code, body)
 	}
-	if last := fx.last(); last.Path != "/v1.0/me/mailFolders" {
-		t.Errorf("graph path = %s", last.Path)
+	if n := countRequests(t, fx, "/v1.0/me/mailFolders"); n != 1 {
+		t.Errorf("folder list requests = %d, want 1", n)
 	}
 
 	code, body = doJSON(t, testHandler(s), "GET", "/api/mail/messages?account="+acct.Email+"&folder=inbox&unread=1", nil)

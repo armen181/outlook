@@ -24,7 +24,8 @@ type ListOptions struct {
 	Select     string
 }
 
-const defaultMessageSelect = "id,subject,from,receivedDateTime,isRead,hasAttachments,bodyPreview,conversationId,importance,webLink"
+const defaultMessageSelect = "id,subject,from,toRecipients," +
+	"receivedDateTime,isRead,hasAttachments,bodyPreview,conversationId,importance,webLink"
 
 // ListMessages returns messages from a folder, newest first.
 func (c *Client) ListMessages(ctx context.Context, opts ListOptions) ([]Message, error) {
@@ -39,16 +40,12 @@ func (c *Client) SearchMessages(ctx context.Context, query string, top int) ([]M
 	}
 	q := url.Values{}
 	q.Set("$top", strconv.Itoa(top))
-	if !c.REST {
-		q.Set("$select", defaultMessageSelect)
-	}
 	q.Set("$search", `"`+strings.ReplaceAll(query, `"`, `\"`)+`"`)
-	path := "/me/messages?" + q.Encode()
 	var page struct {
 		Value    []Message `json:"value"`
 		NextLink string    `json:"@odata.nextLink"`
 	}
-	if err := c.do(ctx, http.MethodGet, path, nil, &page); err != nil {
+	if err := c.getSelected(ctx, "/me/messages", q, defaultMessageSelect, nil, &page); err != nil {
 		return nil, err
 	}
 	return page.Value, nil
@@ -61,22 +58,6 @@ func (c *Client) GetMessage(ctx context.Context, id string) (*Message, error) {
 		return nil, err
 	}
 	return &m, nil
-}
-
-// SendMessage sends a new message (optionally with attachments).
-func (c *Client) SendMessage(ctx context.Context, msg DraftMessage, saveToSentItems bool) error {
-	payload := map[string]any{
-		"message":         msg,
-		"saveToSentItems": saveToSentItems,
-	}
-	if c.REST {
-		payload = map[string]any{
-			"Message":         msg,
-			"SaveToSentItems": saveToSentItems,
-		}
-		return c.do(ctx, http.MethodPost, "/me/sendmail", pascalize(payload), nil)
-	}
-	return c.do(ctx, http.MethodPost, "/me/sendMail", payload, nil)
 }
 
 // Reply replies to a message. When all is true it replies to all recipients.

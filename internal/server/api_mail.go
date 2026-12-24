@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"net/http"
 	"strconv"
@@ -18,6 +19,7 @@ type messageSummary struct {
 	Subject        string `json:"subject"`
 	From           string `json:"from"`
 	FromName       string `json:"fromName"`
+	To             string `json:"to,omitempty"` // names, shortened
 	Date           string `json:"date"`
 	Read           bool   `json:"read"`
 	HasAttachments bool   `json:"hasAttachments"`
@@ -30,6 +32,7 @@ type attachmentInfo struct {
 	Name        string `json:"name"`
 	ContentType string `json:"contentType"`
 	Size        int64  `json:"size"`
+	Inline      bool   `json:"inline,omitempty"`
 }
 
 // messageDetail is the reading-pane shape.
@@ -46,7 +49,10 @@ type messageDetail struct {
 	Text        string           `json:"text"`
 	HTML        string           `json:"html"`
 	WebLink     string           `json:"webLink"`
+	ReplyTo     string           `json:"replyTo,omitempty"`
 	Attachments []attachmentInfo `json:"attachments"`
+	// AttachmentsError tells that the list of attachments is missing.
+	AttachmentsError string `json:"attachmentsError,omitempty"`
 }
 
 // --- folders ---
@@ -60,6 +66,16 @@ type folderInfo struct {
 }
 
 // --- messages list ---
+
+// messagePage is one page of a message list as it is cached.
+type messagePage struct {
+	Messages []messageSummary `json:"messages"`
+	Next     string           `json:"next"`
+}
+
+func (p messagePage) payload() map[string]any {
+	return map[string]any{"messages": p.Messages, "next": p.Next}
+}
 
 func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	acct, err := s.accountFromQuery(r)
@@ -81,44 +97,46 @@ func (s *Server) handleMessages(w http.ResponseWriter, r *http.Request) {
 	cursor := strings.TrimSpace(q.Get("cursor"))
 
 	// Searches are never cached (results depend on the query, not the folder).
-	var cachePath, nextPath string
+	var cachePath string
 	ttl := s.cacheTTL()
 	if search == "" && ttl > 0 {
-		key := []string{"messages", acct.Key(), folder, strconv.FormatBool(unread), strconv.Itoa(top)}
+		key := []string{folder, strconv.FormatBool(unread), strconv.Itoa(top)}
 		if cursor != "" {
 			key = append(key, "cursor", cursor)
 		}
-		cachePath = s.mailCachePath(cacheName(key...))
-		nextPath = strings.TrimSuffix(cachePath, ".json") + "-next.json"
+		cachePath = s.mailCachePath(cacheName("messages", acct.Key(), key...))
 		if !forceRefresh(r) {
-			if cached, updated, ok := cacheRead[[]messageSummary](cachePath); ok && time.Since(updated) < ttl {
-				next, _, _ := cacheRead[string](nextPath)
-				writeJSON(w, http.StatusOK, withCacheMeta(map[string]any{"messages": cached, "next": next}, updated, true, false))
+			if cached, updated, ok := cacheRead[messagePage](cachePath); ok && time.Since(updated) < ttl {
+				writeJSON(w, http.StatusOK, withCacheMeta(cached.payload(), updated, true, false))
 				return
 			}
 		}
 	}
+	version := s.listVersion()
 	out, next, err := s.fetchMessages(r.Context(), acct, folder, search, top, unread, cursor)
 	if err != nil {
 		if cachePath != "" {
-			if cached, updated, ok := cacheRead[[]messageSummary](cachePath); ok && len(cached) > 0 {
-				next, _, _ := cacheRead[string](nextPath)
-				writeJSON(w, http.StatusOK, withCacheMeta(map[string]any{"messages": cached, "next": next}, updated, true, true))
+			if cached, updated, ok := cacheRead[messagePage](cachePath); ok && len(cached.Messages) > 0 {
+				payload := withCacheMeta(cached.payload(), updated, true, true)
+				payload["error"] = err.Error() // a missing connection, or an expired sign-in
+				writeJSON(w, http.StatusOK, payload)
 				return
 			}
 		}
 		writeErr(w, http.StatusBadGateway, err)
 		return
 	}
+	page := messagePage{Messages: out, Next: next}
 	if cachePath != "" {
-		_ = cacheWrite(cachePath, out)
-		_ = cacheWrite(nextPath, next)
+		storeList(s, cachePath, version, page)
 	}
-	writeJSON(w, http.StatusOK, withCacheMeta(map[string]any{"messages": out, "next": next}, time.Now(), false, false))
+	writeJSON(w, http.StatusOK, withCacheMeta(page.payload(), time.Now(), false, false))
 }
 
-func (s *Server) fetchMessages(ctx context.Context, acct *config.Account, folder, search string, top int, unread bool, cursor string) ([]messageSummary, string, error) {
-	var out []messageSummary
+func (s *Server) fetchMessages(
+	ctx context.Context, acct *config.Account, folder, search string, top int, unread bool, cursor string,
+) ([]messageSummary, string, error) {
+	out := []messageSummary{}
 	if isGraph(acct) {
 		client := graph.NewClient(*acct)
 		var msgs []graph.Message
@@ -155,28 +173,27 @@ func (s *Server) fetchMessages(ctx context.Context, acct *config.Account, folder
 		return nil, "", err
 	}
 	defer c.Close()
-	mbox := imapFolder(folder)
-	var msgs []imapmail.MessageSummary
-	if search != "" {
-		msgs, err = c.Search(mbox, search, offset+top)
-	} else {
-		msgs, err = c.List(mbox, offset+top)
-	}
+	msgs, more, err := c.ListPage(imapFolder(folder), imapmail.PageOptions{Offset: offset, Limit: top, Unread: unread, Query: search})
 	if err != nil {
 		return nil, "", err
 	}
-	if offset > len(msgs) {
-		offset = len(msgs)
-	}
-	window := msgs[offset:]
 	next := ""
-	if len(window) == top {
+	if more {
 		next = "off:" + strconv.Itoa(offset+top)
 	}
-	for _, m := range window {
-		out = append(out, imapSummary(m, unread))
+	for _, m := range msgs {
+		out = append(out, imapSummary(m))
 	}
 	return out, next, nil
+}
+
+// shortNames joins the first names and counts the others.
+func shortNames(names []string) string {
+	const shown = 3
+	if more := len(names) - shown; more > 0 {
+		return strings.Join(names[:shown], ", ") + " +" + strconv.Itoa(more)
+	}
+	return strings.Join(names, ", ")
 }
 
 func graphSummary(m graph.Message) messageSummary {
@@ -194,32 +211,28 @@ func graphSummary(m graph.Message) messageSummary {
 		sum.From = m.From.EmailAddress.Address
 		sum.FromName = m.From.EmailAddress.Name
 	}
+	names := make([]string, 0, len(m.ToRecipients))
+	for _, r := range m.ToRecipients {
+		names = append(names, cmp.Or(r.EmailAddress.Name, r.EmailAddress.Address))
+	}
+	sum.To = shortNames(names)
 	return sum
 }
 
-func imapSummary(m imapmail.MessageSummary, unreadOnly bool) messageSummary {
+func imapSummary(m imapmail.MessageSummary) messageSummary {
 	read := false
 	for _, f := range m.Flags {
 		if f == "\\Seen" {
 			read = true
 		}
 	}
-	if unreadOnly && read {
-		read = false
-	}
 	return messageSummary{
-		ID:      strconv.FormatUint(uint64(m.UID), 10),
-		Subject: m.Subject,
-		From:    m.From,
-		Date:    m.Date.Format("2006-01-02T15:04:05Z07:00"),
-		Read:    read,
+		ID:       strconv.FormatUint(uint64(m.UID), 10),
+		Subject:  m.Subject,
+		From:     m.FromAddress,
+		FromName: m.FromName,
+		To:       shortNames(m.To),
+		Date:     m.Date.Format("2006-01-02T15:04:05Z07:00"),
+		Read:     read,
 	}
 }
-
-// --- message detail ---
-
-// --- actions ---
-
-// --- send / reply / forward ---
-
-// --- attachments ---

@@ -10,7 +10,8 @@ The HTTP endpoint implements the **2026-07-28** revision — stateless
 Streamable HTTP: one JSON-RPC message per POST, `MCP-Protocol-Version`,
 `Mcp-Method` and `Mcp-Name` headers validated against the body (mismatch →
 `400` with error `-32020`) — and still answers older clients that open with the
-`initialize` handshake. `outlookgo mcp` speaks the same protocol over stdio.
+`initialize` handshake (2025-11-25, 2025-06-18 and 2025-03-26; an unknown
+version is answered with the newest one). `outlookgo mcp` speaks the same protocol over stdio.
 
 ## Enabling it
 
@@ -20,7 +21,7 @@ configurations for both transports.
 
 ```json
 // Streamable HTTP — the app must be running
-{"mcpServers": {"outlookgo": {"type": "http", "url": "http://127.0.0.1:8484/mcp",
+{"mcpServers": {"outlookgo": {"type": "http", "url": "http://127.0.0.1:8485/mcp",
                               "headers": {"Authorization": "Bearer <token>"}}}}
 ```
 
@@ -28,6 +29,11 @@ configurations for both transports.
 // stdio — the agent launches the CLI (same config and tokens, app not needed)
 {"mcpServers": {"outlookgo": {"command": "outlookgo", "args": ["mcp"]}}}
 ```
+
+The desktop app listens on port 8485 (`mcp.port`, *Settings → AI access → Port*),
+so the address in your agent's configuration stays valid after a restart. If the
+port is taken, another one is used and shown in the panel. `outlookgo serve`
+answers on its own address instead.
 
 `outlookgo mcp` refuses to start while AI access is off unless you pass
 `--force` (add `--allow-write` to expose the write tools for that session).
@@ -53,6 +59,12 @@ Only when *Allow changes* is enabled:
 | `reply_message` | reply (or reply-all) |
 | `mark_read` | mark read/unread |
 | `move_message` | move to another folder |
+
+Results are returned as text and as `structuredContent`, which is always an
+object: `list_messages` returns `{"messages": […], "next": …}` (pass `next` as
+`cursor` for the next page), other lists `{"result": […]}`. Pictures inside a
+message are not part of the result, only listed as attachments. The body text of HTML
+mail is readable plain text without styles, scripts or entities.
 
 ## Security model
 

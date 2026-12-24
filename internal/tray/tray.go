@@ -4,10 +4,12 @@
 package tray
 
 import (
+	"context"
 	"fmt"
 	"image"
 	"os"
 	"sync"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 	"github.com/godbus/dbus/v5/prop"
@@ -58,8 +60,7 @@ type Tray struct {
 	revision uint32
 
 	onActivate func()
-	onQuit     func()
-	props      *prop.Properties
+	onVisible  func(bool)
 
 	closed bool
 }
@@ -75,7 +76,7 @@ func New(title string, icon image.Image, items []MenuItem, onActivate func()) (*
 		conn:       conn,
 		busName:    fmt.Sprintf("org.kde.StatusNotifierItem-%d-1", os.Getpid()),
 		title:      title,
-		pixmaps:    ImageToPixmaps(icon),
+		pixmaps:    iconPixmaps(icon),
 		items:      items,
 		onActivate: onActivate,
 		revision:   1,
@@ -86,7 +87,12 @@ func New(title string, icon image.Image, items []MenuItem, onActivate func()) (*
 	return t, nil
 }
 
-// Start publishes the icon and registers it with the desktop's tray host.
+// OnVisible registers a callback that reports whether a panel shows the icon.
+// Call it before Start.
+func (t *Tray) OnVisible(fn func(visible bool)) { t.onVisible = fn }
+
+// Start publishes the icon. The panel may start later than the application or
+// be restarted; the icon is registered whenever one appears.
 func (t *Tray) Start() error {
 	reply, err := t.conn.RequestName(t.busName, dbus.NameFlagDoNotQueue)
 	if err != nil {
@@ -114,11 +120,9 @@ func (t *Tray) Start() error {
 			"ToolTip":    {Value: ToolTip{Pixmaps: t.pixmaps, Title: t.title, Subtitle: "Mail & Calendar"}, Writable: false, Emit: prop.EmitFalse},
 		},
 	}
-	props, err := prop.Export(t.conn, sniPath, spec)
-	if err != nil {
+	if _, err := prop.Export(t.conn, sniPath, spec); err != nil {
 		return fmt.Errorf("tray: export properties: %w", err)
 	}
-	t.props = props
 
 	// Context menu object.
 	if err := t.conn.Export(&menuObject{t: t}, menuPath, menuIface); err != nil {
@@ -135,12 +139,48 @@ func (t *Tray) Start() error {
 		return fmt.Errorf("tray: export menu properties: %w", err)
 	}
 
-	// Register with the status notifier watcher.
-	obj := t.conn.Object(watcherName, watcherPath)
-	if err := obj.Call(watcherName+".RegisterStatusNotifierItem", 0, t.busName).Err; err != nil {
-		return fmt.Errorf("tray: no status notifier host: %w", err)
+	return t.followPanel()
+}
+
+// followPanel registers the icon with the panel that is running and with every
+// one that appears later.
+func (t *Tray) followPanel() error {
+	if err := t.conn.AddMatchSignal(
+		dbus.WithMatchInterface("org.freedesktop.DBus"),
+		dbus.WithMatchMember("NameOwnerChanged"),
+		dbus.WithMatchArg(0, watcherName),
+	); err != nil {
+		return fmt.Errorf("tray: watch for a panel: %w", err)
 	}
+	ch := make(chan *dbus.Signal, 8)
+	t.conn.Signal(ch)
+	t.register()
+	go func() {
+		for sig := range ch {
+			if sig.Name != "org.freedesktop.DBus.NameOwnerChanged" || len(sig.Body) != 3 || sig.Body[0] != watcherName {
+				continue
+			}
+			if owner, _ := sig.Body[2].(string); owner != "" {
+				t.register()
+			} else {
+				t.visible(false)
+			}
+		}
+	}()
 	return nil
+}
+
+func (t *Tray) register() {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	call := t.conn.Object(watcherName, watcherPath).CallWithContext(ctx, watcherName+".RegisterStatusNotifierItem", 0, t.busName)
+	t.visible(call.Err == nil)
+}
+
+func (t *Tray) visible(v bool) {
+	if t.onVisible != nil {
+		t.onVisible(v)
+	}
 }
 
 // Stop removes the tray icon.
@@ -153,17 +193,6 @@ func (t *Tray) Stop() {
 	t.closed = true
 	_, _ = t.conn.ReleaseName(t.busName)
 	_ = t.conn.Close()
-}
-
-// SetTitle updates the tooltip/title text.
-func (t *Tray) SetTitle(title string) {
-	t.mu.Lock()
-	t.title = title
-	t.revision++
-	t.mu.Unlock()
-	if t.props != nil {
-		t.props.SetMust(sniInterface, "Title", title)
-	}
 }
 
 // SetMenu replaces the context menu entries.
@@ -191,31 +220,43 @@ func (o *sniObject) Scroll(delta int32, orientation string) *dbus.Error { return
 
 // --- com.canonical.dbusmenu ---
 
-func (o *menuObject) Event(id int32, eventID string, data dbus.Variant, timestamp uint32) *dbus.Error {
-	if eventID != "clicked" {
-		return nil
-	}
-	o.t.mu.Lock()
-	var action func()
-	for _, item := range o.t.items {
-		if item.ID == id && item.Enabled && item.OnClick != nil {
-			action = item.OnClick
-		}
-	}
-	o.t.mu.Unlock()
-	if action != nil {
-		go action()
-	}
+func (o *menuObject) Event(id int32, eventID string, _ dbus.Variant, _ uint32) *dbus.Error {
+	o.handle(id, eventID)
 	return nil
 }
 
-func (o *menuObject) EventGroup(events []struct {
+// handle runs the action of a clicked item and reports whether the item exists.
+func (o *menuObject) handle(id int32, eventID string) bool {
+	o.t.mu.Lock()
+	defer o.t.mu.Unlock()
+	for _, item := range o.t.items {
+		if item.ID != id {
+			continue
+		}
+		if eventID == "clicked" && item.Enabled && item.OnClick != nil {
+			go item.OnClick()
+		}
+		return true
+	}
+	return id == 0 // the menu itself
+}
+
+type menuEvent struct {
 	ID        int32
 	EventID   string
 	Data      dbus.Variant
 	Timestamp uint32
-}) ([]int32, *dbus.Error) {
-	return nil, nil
+}
+
+// EventGroup is how some panels deliver clicks. It returns the unknown items.
+func (o *menuObject) EventGroup(events []menuEvent) ([]int32, *dbus.Error) {
+	missing := []int32{}
+	for _, e := range events {
+		if !o.handle(e.ID, e.EventID) {
+			missing = append(missing, e.ID)
+		}
+	}
+	return missing, nil
 }
 
 func (o *menuObject) AboutToShow(id int32) (bool, *dbus.Error) { return false, nil }
@@ -246,25 +287,3 @@ const IntrospectXML = `<node>
     <property name="Status" type="s" access="read"/>
   </interface>
 </node>`
-
-// ImageToPixmaps converts an image to SNI ARGB32 pixmaps (big-endian ARGB).
-func ImageToPixmaps(img image.Image) []Pixmap {
-	if img == nil {
-		return nil
-	}
-	b := img.Bounds()
-	w, h := b.Dx(), b.Dy()
-	data := make([]byte, 0, w*h*4)
-	for y := b.Min.Y; y < b.Max.Y; y++ {
-		for x := b.Min.X; x < b.Max.X; x++ {
-			r, g, bl, a := img.At(x, y).RGBA()
-			data = append(data,
-				byte(a>>8),  // A
-				byte(r>>8),  // R
-				byte(g>>8),  // G
-				byte(bl>>8), // B
-			)
-		}
-	}
-	return []Pixmap{{Width: int32(w), Height: int32(h), Data: data}}
-}

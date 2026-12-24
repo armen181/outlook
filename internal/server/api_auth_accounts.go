@@ -33,6 +33,7 @@ func (s *Server) handleAuthLogout(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, err)
 		return
 	}
+	s.purgeAccountCache(acct.Key())
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 

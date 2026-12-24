@@ -1,10 +1,12 @@
 package imapmail
 
 import (
-	"outlookgo/internal/config"
+	"strings"
 	"testing"
 
 	"github.com/emersion/go-imap/v2"
+
+	"outlookgo/internal/config"
 )
 
 func TestUsernameFor(t *testing.T) {
@@ -13,20 +15,6 @@ func TestUsernameFor(t *testing.T) {
 	}
 	if got := usernameFor(config.Account{Email: "e@x.com"}); got != "e@x.com" {
 		t.Errorf("username = %q", got)
-	}
-}
-
-func TestDeleteWithoutTrashExpunges(t *testing.T) {
-	host, port := startTestIMAP(t) // no Trash folder exists
-	c := testConnect(t, host, port)
-	uid := firstUID(t, c, "INBOX")
-
-	if err := c.Delete("INBOX", []uint32{uid}, false); err != nil {
-		t.Fatalf("delete: %v", err)
-	}
-	inbox, _ := c.List("INBOX", 10)
-	if len(inbox) != 0 {
-		t.Errorf("inbox = %+v", inbox)
 	}
 }
 
@@ -52,12 +40,11 @@ func TestMarkUnseen(t *testing.T) {
 	}
 }
 
-func TestSpecialFoldersEmpty(t *testing.T) {
+func TestSpecialFolderMissing(t *testing.T) {
 	host, port := startTestIMAP(t)
 	c := testConnect(t, host, port)
-	drafts, sent, trash := c.SpecialFolders()
-	if drafts != "" || sent != "" || trash != "" {
-		t.Errorf("expected no special folders, got %q %q %q", drafts, sent, trash)
+	if name, err := c.SpecialFolder(KindTrash); err == nil || !strings.Contains(err.Error(), "no trash folder") {
+		t.Errorf("SpecialFolder = %q, %v; want an error", name, err)
 	}
 }
 

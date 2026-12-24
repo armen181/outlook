@@ -120,9 +120,10 @@ func TestSpecialFolders(t *testing.T) {
 		"Junk Mail": {imap.MailboxAttrJunk},
 	})
 	c := testConnect(t, host, port)
-	drafts, sent, trash := c.SpecialFolders()
-	if drafts != "Drafts" || sent != "Sent" || trash != "Trash" {
-		t.Errorf("special folders = %q %q %q", drafts, sent, trash)
+	for kind, want := range map[string]string{KindDrafts: "Drafts", KindSent: "Sent", KindTrash: "Trash", KindJunk: "Junk Mail"} {
+		if got, err := c.SpecialFolder(kind); err != nil || got != want {
+			t.Errorf("SpecialFolder(%s) = %q, %v; want %q", kind, got, err, want)
+		}
 	}
 }
 
@@ -176,13 +177,6 @@ func TestSaveAttachments(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "attachment-2")); err != nil {
 		t.Errorf("generated name missing: %v", err)
-	}
-}
-
-func TestStripHTML(t *testing.T) {
-	got := stripHTML("<p>Hello <b>world</b></p>\n<div>second</div>")
-	if strings.Contains(got, "<") || !strings.Contains(got, "Hello") || !strings.Contains(got, "second") {
-		t.Errorf("stripHTML = %q", got)
 	}
 }
 

@@ -28,54 +28,6 @@ var (
 	captureMarker   byte
 )
 
-var (
-	schemeMu       sync.Mutex
-	schemeHandlers = map[uintptr]func(method, uri string, body []byte, finish func(status int, mime string, body []byte)){}
-)
-
-//export ogSchemeHook
-func ogSchemeHook(method *C.char, uri *C.char, body *C.char, bodyLen C.int, request unsafe.Pointer, data unsafe.Pointer) {
-	if request == nil {
-		return
-	}
-	var payload []byte
-	if body != nil && bodyLen >= 0 {
-		payload = C.GoBytes(unsafe.Pointer(body), bodyLen)
-	}
-	target := uintptr(data)
-	schemeMu.Lock()
-	fn := schemeHandlers[target]
-	schemeMu.Unlock()
-	if fn == nil {
-		C.og_scheme_finish(request, nil, 0, nil, C.int(404))
-		return
-	}
-	go fn(C.GoString(method), C.GoString(uri), payload, func(status int, mime string, body []byte) {
-		cMime := C.CString(mime)
-		defer C.free(unsafe.Pointer(cMime))
-		if len(body) > 0 {
-			cBody := C.CBytes(body)
-			defer C.free(cBody)
-			C.og_scheme_finish(request, (*C.char)(cBody), C.int(len(body)), cMime, C.int(status))
-			return
-		}
-		C.og_scheme_finish(request, nil, 0, cMime, C.int(status))
-	})
-}
-
-// SetSchemeHandler registers the handler for outlookgo:// requests (the UI and
-// its API, served in-process). The callback may finish asynchronously.
-func (w *WebView) SetSchemeHandler(fn func(method, uri string, body []byte, finish func(status int, mime string, body []byte))) {
-	target := uintptr(w.ptr)
-	schemeMu.Lock()
-	if fn == nil {
-		delete(schemeHandlers, target)
-	} else {
-		schemeHandlers[target] = fn
-	}
-	schemeMu.Unlock()
-}
-
 //export ogCaptureHook
 func ogCaptureHook(uri *C.char, data unsafe.Pointer) {
 	if uri == nil {
@@ -90,32 +42,6 @@ func ogCaptureHook(uri *C.char, data unsafe.Pointer) {
 	}
 }
 
-var (
-	timeoutMu       sync.Mutex
-	timeoutHandlers = map[uintptr]func(){}
-)
-
-//export ogTimeoutHook
-func ogTimeoutHook(data unsafe.Pointer) {
-	target := uintptr(data)
-	timeoutMu.Lock()
-	fn := timeoutHandlers[target]
-	timeoutMu.Unlock()
-	if fn != nil {
-		fn()
-	}
-}
-
-// After schedules fn to run on the GTK main thread in ms milliseconds. The
-// window must be running (Run must have been called).
-func (w *WebView) After(ms int, fn func()) {
-	target := uintptr(w.ptr)
-	timeoutMu.Lock()
-	timeoutHandlers[target] = fn
-	timeoutMu.Unlock()
-	C.og_timeout(C.int(ms), w.ptr)
-}
-
 // EvalJS runs JavaScript in the view and returns the result as a string.
 // It must be called from the GTK main thread.
 func (w *WebView) EvalJS(script string) string {
@@ -127,6 +53,22 @@ func (w *WebView) EvalJS(script string) string {
 	}
 	defer C.free(unsafe.Pointer(res))
 	return C.GoString(res)
+}
+
+// RunJS runs JavaScript in the app's own page without waiting for it. It does
+// nothing while another page (sign-in) is shown. Safe from any goroutine.
+func (w *WebView) RunJS(script string) {
+	w.Dispatch(func() {
+		cScript := C.CString(script)
+		defer C.free(unsafe.Pointer(cScript))
+		C.og_run_js((*C.og_webview)(w.ptr), cScript)
+	})
+}
+
+// Unload discards the page and ends its web process, which holds most of the
+// application's memory. Navigate brings it back. GTK main thread only.
+func (w *WebView) Unload() {
+	C.og_unload((*C.og_webview)(w.ptr))
 }
 
 // SetAuthCapture registers a callback for the app's OAuth redirect
@@ -147,14 +89,20 @@ func (w *WebView) SetAuthCapture(fn func(string)) {
 	C.og_set_capture((*C.og_webview)(w.ptr), marker, w.ptr)
 }
 
+// Options selects optional features of the window.
+type Options struct {
+	Debug bool // web inspector
+	GPU   bool // draw with the graphics card
+}
+
 // New creates the window. It must be called from the main OS thread
 // (call runtime.LockOSThread in main).
-func New(title string, width, height int, debug bool) *WebView {
+func New(title string, width, height int, opts Options) *WebView {
 	runtime.LockOSThread()
 	cTitle := C.CString(title)
 	defer C.free(unsafe.Pointer(cTitle))
 	w := &WebView{}
-	w.ptr = unsafe.Pointer(C.og_new(cTitle, C.int(width), C.int(height), C.gboolean(boolToInt(debug))))
+	w.ptr = unsafe.Pointer(C.og_new(cTitle, C.int(width), C.int(height), C.gboolean(boolToInt(opts.Debug)), C.gboolean(boolToInt(opts.GPU))))
 	return w
 }
 

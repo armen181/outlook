@@ -78,14 +78,13 @@
   <div class="topbar-search" id="topbar-search">
     <div class="search-field">
       <svg class="icon"><use href="#i-search"/></svg>
-      <input id="search-input" type="search" placeholder="Search mail" autocomplete="off">
+      <input id="search-input" type="search" placeholder="Search mail" aria-label="Search mail" title="Search mail (Ctrl+F)" autocomplete="off">
     </div>
   </div>
-  <div class="topbar-title" id="view-title">Mail</div>
   <div class="topbar-actions">
     <span id="sync-status" class="sync" title="Calendar sync status"></span>
-    <button id="settings-btn" class="icon-btn" title="Settings"><svg class="icon"><use href="#i-sliders"/></svg></button>
-    <button id="refresh-btn" class="icon-btn" title="Refresh"><svg class="icon"><use href="#i-refresh"/></svg></button>
+    <button id="settings-btn" class="icon-btn" title="Settings (Ctrl+,)" aria-label="Settings"><svg class="icon"><use href="#i-sliders"/></svg></button>
+    <button id="refresh-btn" class="icon-btn" title="Refresh (Ctrl+R)" aria-label="Refresh"><svg class="icon"><use href="#i-refresh"/></svg></button>
   </div>
 </header>
 
@@ -110,7 +109,7 @@
           <button id="ltab-imap" class="login-tab">IMAP / SMTP</button>
         </div>
 
-        <div id="lform-ms">
+        <form id="lform-ms" novalidate>
           <div class="field">
             <label for="l-email">Email</label>
             <input id="l-email" type="email" placeholder="you@company.com" autocomplete="username">
@@ -143,11 +142,16 @@
               <input id="l-clientid" type="text" placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx">
             </div>
           </details>
-          <div class="login-actions">
-            <button id="l-app" class="btn primary"><svg class="icon"><use href="#i-key"/></svg>Sign in like the mobile app</button>
-            <button id="l-pkce" class="btn ghost"><svg class="icon"><use href="#i-external"/></svg>Sign in with browser</button>
-            <button id="l-device" class="btn ghost"><svg class="icon"><use href="#i-code"/></svg>Use a code</button>
+          <div id="l-main-action" class="login-actions">
+            <button id="l-app" type="button" class="btn primary"><svg class="icon"><use href="#i-key"/></svg>Sign in</button>
           </div>
+          <details class="extra login-other">
+            <summary>Other ways to sign in</summary>
+            <div id="l-other-actions" class="login-actions">
+              <button id="l-pkce" type="button" class="btn ghost"><svg class="icon"><use href="#i-external"/></svg>Sign in with browser</button>
+              <button id="l-device" type="button" class="btn ghost"><svg class="icon"><use href="#i-code"/></svg>Use a code (sign in on another device)</button>
+            </div>
+          </details>
 
           <div id="l-app-panel" class="login-panel" hidden>
             <p>The Microsoft sign-in page opens <b>inside this window</b> and returns here automatically — the
@@ -161,10 +165,10 @@
                 <code>msauth://…</code> address here:</p>
               <div class="login-row">
                 <input id="l-app-url" type="text" placeholder="msauth://com.microsoft.office.outlook/…?code=…">
-                <button id="l-app-finish" class="btn small primary">Finish sign-in</button>
+                <button id="l-app-finish" type="button" class="btn small primary">Finish sign-in</button>
               </div>
             </div>
-            <button id="l-cancel-app" class="btn small ghost">Cancel</button>
+            <button id="l-cancel-app" type="button" class="btn small ghost">Cancel</button>
           </div>
 
           <div id="l-device-panel" class="login-panel" hidden>
@@ -173,13 +177,13 @@
               and enter this code:</p>
             <div id="l-code" class="device-code">————</div>
             <div class="login-row">
-              <button id="l-copy" class="btn small"><svg class="icon"><use href="#i-check"/></svg>Copy code</button>
+              <button id="l-copy" type="button" class="btn small"><svg class="icon"><use href="#i-check"/></svg>Copy code</button>
               <span id="l-device-status" class="login-status"><span class="spinner small"></span>Waiting for sign-in…</span>
             </div>
             <div class="consent-hint">If Microsoft says <b>“Approval required”</b> after you enter the code, your
               organization has not approved this sign-in app — cancel, switch <b>Sign-in app</b> to
               <b>“Outlook Mobile app”</b> under Advanced, and try again.</div>
-            <button id="l-cancel" class="btn small ghost">Cancel</button>
+            <button id="l-cancel" type="button" class="btn small ghost">Cancel</button>
           </div>
 
           <div id="l-pkce-panel" class="login-panel" hidden>
@@ -191,11 +195,13 @@
             <div class="consent-hint">If Microsoft says <b>“Approval required”</b>, your organization has not
               approved this sign-in app — cancel, switch <b>Sign-in app</b> to <b>“Outlook Mobile app”</b>
               under Advanced, and try again.</div>
-            <button id="l-cancel-pkce" class="btn small ghost">Cancel</button>
+            <button id="l-cancel-pkce" type="button" class="btn small ghost">Cancel</button>
           </div>
-        </div>
+        </form>
 
-        <div id="lform-imap" hidden>
+        <form id="lform-imap" novalidate hidden>
+          <div class="field"><label for="li-email">Email</label><input id="li-email" type="email" autocomplete="username"></div>
+          <div class="field"><label for="li-password">Password / app password</label><input id="li-password" type="password" autocomplete="current-password"></div>
           <div class="field">
             <label for="li-provider">Provider</label>
             <select id="li-provider">
@@ -210,9 +216,7 @@
             <div class="field"><label for="li-smtp-host">SMTP host</label><input id="li-smtp-host" type="text" placeholder="smtp.example.com"></div>
             <div class="field"><label for="li-smtp-port">Port</label><input id="li-smtp-port" type="number" value="465"></div>
           </div>
-          <div class="field"><label for="li-email">Email</label><input id="li-email" type="email" autocomplete="username"></div>
           <div class="field"><label for="li-username">Username (if different from email)</label><input id="li-username" type="text"></div>
-          <div class="field"><label for="li-password">Password / app password</label><input id="li-password" type="password" autocomplete="current-password"></div>
           <div class="field">
             <label for="li-tls">Encryption</label>
             <select id="li-tls">
@@ -220,40 +224,38 @@
               <option value="starttls">STARTTLS (143 / 587)</option>
             </select>
           </div>
-          <div class="login-actions"><button id="li-submit" class="btn primary"><svg class="icon"><use href="#i-logout"/></svg>Sign in</button></div>
-          <div id="li-status" class="login-status"></div>
-        </div>
+          <div class="login-actions"><button id="li-submit" type="submit" class="btn primary"><svg class="icon"><use href="#i-key"/></svg>Sign in</button></div>
+          <div id="li-status" class="login-status" role="status"></div>
+        </form>
       </div>
     </div>
   </section>
 
   <!-- Mail -->
   <section id="view-mail" class="view">
-    <div class="mail-toolbar">
-      <div id="folder-chips" class="chips" role="tablist"></div>
+    <div id="mail-toolbar" class="mail-toolbar">
+      <div id="folder-chips" class="chips" role="group" aria-label="Folders"></div>
       <label class="toggle" title="Only unread">
         <input id="unread-toggle" type="checkbox">
         <span class="toggle-track"><span class="toggle-thumb"></span></span>
         <span class="toggle-label">Unread</span>
       </label>
     </div>
-    <div id="message-list" class="list" role="list"></div>
+    <div id="selection-bar" class="mail-toolbar selection-bar" role="toolbar" aria-label="Selected messages" hidden></div>
+    <div id="mail-status" class="notice status" role="status" hidden></div>
+    <div id="message-list" class="list" role="group" aria-label="Messages"></div>
     <div id="list-loading" class="list-loading" hidden><span class="spinner small"></span>Loading more…</div>
-    <div id="mail-empty" class="empty" hidden>
-      <div class="empty-icon"><svg class="icon"><use href="#i-inbox"/></svg></div>
-      <div class="empty-title">Nothing here</div>
-      <div class="empty-sub">No messages match the current filter.</div>
-    </div>
+    <div id="mail-empty" class="empty" hidden></div>
     <div id="mail-loading" class="loading" hidden><div class="spinner"></div></div>
   </section>
 
   <!-- Calendar -->
   <section id="view-calendar" class="view" hidden>
     <div class="cal-toolbar">
-      <button id="cal-prev" class="icon-btn" title="Previous"><svg class="icon"><use href="#i-chevron-left"/></svg></button>
+      <button id="cal-prev" class="icon-btn" title="Previous (←)" aria-label="Previous"><svg class="icon"><use href="#i-chevron-left"/></svg></button>
       <div id="cal-title" class="cal-title"></div>
-      <button id="cal-next" class="icon-btn" title="Next"><svg class="icon"><use href="#i-chevron-right"/></svg></button>
-      <button id="cal-today" class="pill-btn">Today</button>
+      <button id="cal-next" class="icon-btn" title="Next (→)" aria-label="Next"><svg class="icon"><use href="#i-chevron-right"/></svg></button>
+      <button id="cal-today" class="pill-btn" title="Today (T)">Today</button>
       <div class="seg" role="tablist" aria-label="Calendar view">
         <button id="cal-view-month" class="seg-btn active" role="tab" aria-selected="true">Month</button>
         <button id="cal-view-week" class="seg-btn" role="tab" aria-selected="false">Week</button>
@@ -281,12 +283,21 @@
 
 
 <div id="overlay" class="overlay" hidden>
+  <span class="focus-guard" tabindex="0" aria-hidden="true"></span>
   <div class="overlay-backdrop"></div>
-  <div id="overlay-card" class="overlay-card" role="dialog" aria-modal="true"></div>
+  <div id="overlay-card" class="overlay-card" role="dialog" aria-modal="true" tabindex="-1"></div>
+  <span class="focus-guard" tabindex="0" aria-hidden="true"></span>
 </div>
 
-<div id="toast" class="toast" hidden></div>
+<div id="toast" class="toast" role="status" hidden></div>
 
+<!-- Plain scripts that share one scope; app.js starts the page. -->
+<script src="/core.js"></script>
+<script src="/settings.js"></script>
+<script src="/login.js"></script>
+<script src="/mail.js"></script>
+<script src="/compose.js"></script>
+<script src="/calendar.js"></script>
 <script src="/app.js"></script>
 </body>
 </html>

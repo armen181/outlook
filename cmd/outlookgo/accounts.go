@@ -5,11 +5,13 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
+	"text/tabwriter"
+
 	"outlookgo/internal/auth"
 	"outlookgo/internal/config"
 	"outlookgo/internal/graph"
-	"strings"
-	"text/tabwriter"
+	"outlookgo/internal/server"
 )
 
 func cmdLogout(args []string) error {
@@ -27,6 +29,7 @@ func cmdLogout(args []string) error {
 	if err := auth.DeleteToken(acct.Key()); err != nil {
 		return err
 	}
+	server.PurgeAccountCache(cfg, acct.Key())
 	if cfg.Remove(acct.Email) {
 		if err := cfg.Save(); err != nil {
 			return err

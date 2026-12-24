@@ -50,6 +50,7 @@ func catalog() []toolSpec {
 			Description: "Fetch one message with its body text (and HTML) and attachment list.",
 			InputSchema: obj(map[string]any{
 				"account": str("Account email; defaults to the default account."),
+				"folder":  str("Folder the message is in; only needed for IMAP accounts (default: inbox)."),
 				"id":      str("Message id from list_messages."),
 			}, "id"),
 		},
@@ -119,10 +120,10 @@ func catalog() []toolSpec {
 }
 
 // toolCatalog is the list advertised to clients (write tools only when allowed).
-func toolCatalog() []map[string]any {
+func (s *Server) toolCatalog() []map[string]any {
 	out := make([]map[string]any, 0, len(catalog()))
 	for _, t := range catalog() {
-		if t.write && !writeEnabled {
+		if t.write && !s.AllowWrite {
 			continue
 		}
 		out = append(out, map[string]any{

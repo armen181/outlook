@@ -3,7 +3,10 @@ package server
 import (
 	"encoding/base64"
 	"fmt"
+	"io"
 	"net/http"
+	"net/mail"
+	"outlookgo/internal/config"
 	"outlookgo/internal/graph"
 	"outlookgo/internal/imapmail"
 	"strconv"
@@ -19,8 +22,8 @@ type sendAttachment struct {
 	ContentID   string `json:"contentId,omitempty"`
 }
 
-type sendRequest struct {
-	Account     string           `json:"account"`
+// composed is what the user entered in the compose window.
+type composed struct {
 	To          []string         `json:"to"`
 	Cc          []string         `json:"cc"`
 	Bcc         []string         `json:"bcc"`
@@ -30,44 +33,126 @@ type sendRequest struct {
 	Attachments []sendAttachment `json:"attachments,omitempty"`
 }
 
-// attachmentsFor converts uploaded attachments for the Graph client.
-func attachmentsFor(list []sendAttachment) ([]graph.Attachment, error) {
-	out := make([]graph.Attachment, 0, len(list))
-	for _, a := range list {
+type sendRequest struct {
+	Account string `json:"account"`
+	composed
+}
+
+const (
+	// maxAttachmentBytes mirrors Microsoft's per-message attachment limit.
+	maxAttachmentBytes = 25 << 20
+	// maxSendBytes is that limit in base64 plus room for the text.
+	maxSendBytes = 36 << 20
+)
+
+// hasRecipients reports whether the message goes to anyone, if only as a copy.
+func (c *composed) hasRecipients() bool { return len(c.To)+len(c.Cc)+len(c.Bcc) > 0 }
+
+// checkAttachments verifies the uploaded files without decoding them into
+// memory.
+func (c *composed) checkAttachments() error {
+	total := int64(0)
+	for i := range c.Attachments {
+		a := &c.Attachments[i]
+		if a.ContentType == "" {
+			a.ContentType = "application/octet-stream"
+		}
+		n, err := io.Copy(io.Discard, base64.NewDecoder(base64.StdEncoding, strings.NewReader(a.DataBase64)))
+		if err != nil {
+			return fmt.Errorf("attachment %q: invalid base64 data", a.Name)
+		}
+		if total += n; total > maxAttachmentBytes {
+			return fmt.Errorf("the attachments are larger than 25 MB in total")
+		}
+	}
+	return nil
+}
+
+// graphDraft converts the message for the Graph client.
+func (c *composed) graphDraft() (graph.DraftMessage, error) {
+	msg := graph.DraftMessage{Subject: c.Subject, Body: &graph.ItemBody{ContentType: "text", Content: c.Body}}
+	if c.HTML {
+		msg.Body.ContentType = "html"
+	}
+	for _, field := range []struct {
+		dst  *[]graph.Recipient
+		list []string
+	}{{&msg.ToRecipients, c.To}, {&msg.CcRecipients, c.Cc}, {&msg.BccRecipients, c.Bcc}} {
+		recipients, err := toRecipients(field.list)
+		if err != nil {
+			return msg, err
+		}
+		*field.dst = recipients
+	}
+	for _, a := range c.Attachments {
+		msg.Attachments = append(msg.Attachments, graph.EncodedAttachment(a.Name, a.ContentType, a.DataBase64, a.Inline, a.ContentID))
+	}
+	return msg, nil
+}
+
+// imapDraft converts the message for the IMAP/SMTP client.
+func (c *composed) imapDraft() (imapmail.Draft, error) {
+	d := imapmail.Draft{To: c.To, Cc: c.Cc, Bcc: c.Bcc, Subject: c.Subject}
+	if c.HTML {
+		d.HTML = c.Body
+	} else {
+		d.Text = c.Body
+	}
+	for _, a := range c.Attachments {
 		data, err := base64.StdEncoding.DecodeString(a.DataBase64)
 		if err != nil {
-			return nil, fmt.Errorf("attachment %q: invalid base64 data", a.Name)
+			return d, fmt.Errorf("attachment %q: invalid base64 data", a.Name)
 		}
-		if int64(len(data)) > maxAttachmentBytes {
-			return nil, fmt.Errorf("attachment %q is larger than 25 MB", a.Name)
-		}
-		ct := a.ContentType
-		if ct == "" {
-			ct = "application/octet-stream"
-		}
-		if a.Inline {
-			out = append(out, graph.InlineAttachment(a.Name, ct, data, a.ContentID))
+		d.Attachments = append(d.Attachments, imapmail.OutgoingAttachment{
+			Filename: a.Name, ContentType: a.ContentType, Data: data, ContentID: a.ContentID,
+		})
+	}
+	return d, nil
+}
+
+// toRecipients parses "name@example.com" and "Name <name@example.com>". A nil
+// list stays nil: replies keep the suggested recipients then.
+func toRecipients(addrs []string) ([]graph.Recipient, error) {
+	if addrs == nil {
+		return nil, nil
+	}
+	out := make([]graph.Recipient, 0, len(addrs))
+	for _, a := range addrs {
+		if a = strings.TrimSpace(a); a == "" {
 			continue
 		}
-		out = append(out, graph.FileAttachment(a.Name, ct, data))
+		parsed, err := mail.ParseAddress(a)
+		if err != nil {
+			return nil, fmt.Errorf("%q is not an email address", a)
+		}
+		out = append(out, graph.Recipient{EmailAddress: graph.EmailAddress{Name: parsed.Name, Address: parsed.Address}})
 	}
 	return out, nil
 }
 
-// maxAttachmentBytes mirrors Microsoft's per-message attachment limit.
-const maxAttachmentBytes = 25 << 20
-
-func (s *Server) handleSend(w http.ResponseWriter, r *http.Request) {
+// readComposed decodes a compose request, reporting whether it can go on.
+func (s *Server) readComposed(w http.ResponseWriter, r *http.Request, req any, c *composed) bool {
 	if r.Method != http.MethodPost {
 		writeErr(w, http.StatusMethodNotAllowed, fmt.Errorf("POST required"))
-		return
+		return false
 	}
-	var req sendRequest
-	if err := readJSON(r, &req); err != nil {
+	if err := readJSONLimit(r, req, maxSendBytes); err != nil {
 		writeErr(w, http.StatusBadRequest, err)
+		return false
+	}
+	if err := c.checkAttachments(); err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return false
+	}
+	return true
+}
+
+func (s *Server) handleSend(w http.ResponseWriter, r *http.Request) {
+	var req sendRequest
+	if !s.readComposed(w, r, &req, &req.composed) {
 		return
 	}
-	if len(req.To) == 0 {
+	if !req.hasRecipients() {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("at least one recipient is required"))
 		return
 	}
@@ -76,142 +161,71 @@ func (s *Server) handleSend(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	ctx := r.Context()
-
 	if isGraph(acct) {
-		ct := "text"
-		if req.HTML {
-			ct = "html"
-		}
-		msg := graph.DraftMessage{
-			Subject: req.Subject,
-			Body:    &graph.ItemBody{ContentType: ct, Content: req.Body},
-		}
-		msg.ToRecipients = toRecipients(req.To)
-		msg.CcRecipients = toRecipients(req.Cc)
-		msg.BccRecipients = toRecipients(req.Bcc)
-		if len(req.Attachments) > 0 {
-			atts, err := attachmentsFor(req.Attachments)
-			if err != nil {
-				writeErr(w, http.StatusBadRequest, err)
-				return
-			}
-			msg.Attachments = atts
-		}
-		if err := graph.NewClient(*acct).SendMessage(ctx, msg, true); err != nil {
-			writeErr(w, http.StatusBadGateway, err)
-			return
-		}
-		s.invalidateMessageLists(acct.Key())
-	} else {
-		secret, err := imapmail.SecretFor(*acct)
+		msg, err := req.graphDraft()
 		if err != nil {
-			writeErr(w, http.StatusBadGateway, err)
+			writeErr(w, http.StatusBadRequest, err)
 			return
 		}
-		out := imapmail.Outgoing{From: acct.Email, To: req.To, Cc: req.Cc, Bcc: req.Bcc, Subject: req.Subject}
-		if req.HTML {
-			out.HTMLBody = req.Body
-		} else {
-			out.TextBody = req.Body
-		}
-		if err := imapmail.Send(*acct, secret, out); err != nil {
-			writeErr(w, http.StatusBadGateway, err)
-			return
-		}
+		err = graph.NewClient(*acct).SendMessage(r.Context(), msg, true)
+		s.finishSend(w, acct, err)
+		return
 	}
+	d, err := req.imapDraft()
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	s.finishSend(w, acct, deliver(acct, &imapmail.Outgoing{
+		From: acct.Email, To: d.To, Cc: d.Cc, Bcc: d.Bcc, Subject: d.Subject,
+		TextBody: d.Text, HTMLBody: d.HTML, Attachments: d.Attachments,
+	}))
+}
+
+// finishSend answers a send, reply or forward request.
+func (s *Server) finishSend(w http.ResponseWriter, acct *config.Account, err error) {
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err)
+		return
+	}
+	s.invalidateMessageLists(acct.Key())
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
-func toRecipients(addrs []string) []graph.Recipient {
-	out := make([]graph.Recipient, 0, len(addrs))
-	for _, a := range addrs {
-		if strings.TrimSpace(a) != "" {
-			out = append(out, graph.Recipient{EmailAddress: graph.EmailAddress{Address: strings.TrimSpace(a)}})
-		}
+func deliver(acct *config.Account, msg *imapmail.Outgoing) error {
+	secret, err := imapmail.SecretFor(*acct)
+	if err != nil {
+		return err
 	}
-	return out
+	return imapmail.Send(*acct, secret, *msg)
 }
 
-type replyRequest struct {
+// responseRequest is a reply or forward. Fields left out of the request keep
+// what the mail server suggests; with only a plain body it is a quick reply.
+type responseRequest struct {
 	Account string `json:"account"`
 	Folder  string `json:"folder"`
 	ID      string `json:"id"`
 	All     bool   `json:"all"`
-	Body    string `json:"body"`
+	composed
+}
+
+// quick reports whether the request carries nothing but a plain-text comment.
+func (r *responseRequest) quick() bool {
+	return !r.HTML && r.Subject == "" && r.Cc == nil && r.Bcc == nil && len(r.Attachments) == 0
 }
 
 func (s *Server) handleReply(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeErr(w, http.StatusMethodNotAllowed, fmt.Errorf("POST required"))
-		return
-	}
-	var req replyRequest
-	if err := readJSON(r, &req); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	acct, err := s.account(req.Account)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err)
-		return
-	}
-	ctx := r.Context()
-
-	if isGraph(acct) {
-		if err := graph.NewClient(*acct).Reply(ctx, req.ID, req.Body, req.All); err != nil {
-			writeErr(w, http.StatusBadGateway, err)
-			return
-		}
-		s.invalidateMessageLists(acct.Key())
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-		return
-	}
-
-	uid, err := strconv.ParseUint(req.ID, 10, 32)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, fmt.Errorf("IMAP message id must be a numeric UID"))
-		return
-	}
-	c, err := s.connectIMAP(acct)
-	if err != nil {
-		writeErr(w, http.StatusBadGateway, err)
-		return
-	}
-	defer c.Close()
-	out, err := c.BuildReply(imapFolder(req.Folder), uint32(uid), acct.Email, req.All, req.Body)
-	if err != nil {
-		writeErr(w, http.StatusBadGateway, err)
-		return
-	}
-	secret, err := imapmail.SecretFor(*acct)
-	if err != nil {
-		writeErr(w, http.StatusBadGateway, err)
-		return
-	}
-	if err := imapmail.Send(*acct, secret, *out); err != nil {
-		writeErr(w, http.StatusBadGateway, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
-}
-
-type forwardRequest struct {
-	Account string   `json:"account"`
-	Folder  string   `json:"folder"`
-	ID      string   `json:"id"`
-	To      []string `json:"to"`
-	Body    string   `json:"body"`
+	s.handleResponse(w, r, graph.ResponseReply)
 }
 
 func (s *Server) handleForward(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeErr(w, http.StatusMethodNotAllowed, fmt.Errorf("POST required"))
-		return
-	}
-	var req forwardRequest
-	if err := readJSON(r, &req); err != nil {
-		writeErr(w, http.StatusBadRequest, err)
+	s.handleResponse(w, r, graph.ResponseForward)
+}
+
+func (s *Server) handleResponse(w http.ResponseWriter, r *http.Request, kind string) {
+	var req responseRequest
+	if !s.readComposed(w, r, &req, &req.composed) {
 		return
 	}
 	acct, err := s.account(req.Account)
@@ -219,46 +233,60 @@ func (s *Server) handleForward(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err)
 		return
 	}
-	if len(req.To) == 0 {
+	forward := kind == graph.ResponseForward
+	if req.All && !forward {
+		kind = graph.ResponseReplyAll
+	}
+	if (forward || req.To != nil) && !req.hasRecipients() {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("at least one recipient is required"))
 		return
 	}
-	ctx := r.Context()
 
-	if isGraph(acct) {
-		if err := graph.NewClient(*acct).Forward(ctx, req.ID, req.Body, req.To); err != nil {
-			writeErr(w, http.StatusBadGateway, err)
-			return
-		}
-		s.invalidateMessageLists(acct.Key())
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	if !isGraph(acct) {
+		s.respondIMAP(w, acct, &req, forward)
 		return
 	}
+	msg, err := req.graphDraft()
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	client := graph.NewClient(*acct)
+	switch {
+	case forward && req.quick():
+		err = client.Forward(r.Context(), req.ID, req.Body, req.To)
+	case !forward && req.quick() && req.To == nil:
+		err = client.Reply(r.Context(), req.ID, req.Body, req.All)
+	default:
+		err = client.SendResponse(r.Context(), kind, req.ID, msg)
+	}
+	s.finishSend(w, acct, err)
+}
 
+func (s *Server) respondIMAP(w http.ResponseWriter, acct *config.Account, req *responseRequest, forward bool) {
 	uid, err := strconv.ParseUint(req.ID, 10, 32)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, fmt.Errorf("IMAP message id must be a numeric UID"))
 		return
 	}
-	c, err := s.connectIMAP(acct)
+	d, err := req.imapDraft()
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err)
+		return
+	}
+	orig, err := s.readIMAP(acct, req.Folder, uint32(uid))
 	if err != nil {
 		writeErr(w, http.StatusBadGateway, err)
 		return
 	}
-	defer c.Close()
-	out, err := c.BuildForward(imapFolder(req.Folder), uint32(uid), acct.Email, req.To, req.Body)
-	if err != nil {
-		writeErr(w, http.StatusBadGateway, err)
-		return
+	var out *imapmail.Outgoing
+	if forward {
+		out, err = orig.Forward(acct.Email, d)
+	} else {
+		out, err = orig.Reply(acct.Email, req.All, d)
 	}
-	secret, err := imapmail.SecretFor(*acct)
-	if err != nil {
-		writeErr(w, http.StatusBadGateway, err)
-		return
+	if err == nil {
+		err = deliver(acct, out)
 	}
-	if err := imapmail.Send(*acct, secret, *out); err != nil {
-		writeErr(w, http.StatusBadGateway, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+	s.finishSend(w, acct, err)
 }

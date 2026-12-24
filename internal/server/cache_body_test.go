@@ -30,9 +30,9 @@ func TestMailBodyCacheAndInvalidation(t *testing.T) {
 		t.Fatalf("message fetches = %d, want 1", n)
 	}
 
-	// Acting on the message drops its cached body and the list caches.
+	// Moving the message drops its cached body and the list caches.
 	if code, _ := doJSON(t, h, "POST", "/api/mail/action", map[string]any{
-		"account": acct.Email, "folder": "inbox", "ids": []string{"msg1"}, "action": "read",
+		"account": acct.Email, "folder": "inbox", "ids": []string{"msg1"}, "action": "archive",
 	}); code != 200 {
 		t.Fatalf("action code = %d", code)
 	}
@@ -106,7 +106,7 @@ func TestCalendarCacheFirstAndRefreshing(t *testing.T) {
 		t.Fatalf("stale response = %v", body)
 	}
 	testutil.WaitFor(t, 3*time.Second, "the background calendar refresh", func() bool {
-		return countRequests(t, f, "/calendarView") >= 2
+		return countRequests(t, f, "/calendarView") >= 2 && !s.calendarRefreshing(acct.Key())
 	})
 	if n := countRequests(t, f, "/calendarView"); n != 2 {
 		t.Fatalf("background refresh did not run (fetches = %d)", n)

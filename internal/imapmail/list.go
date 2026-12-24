@@ -1,6 +1,9 @@
 package imapmail
 
 import (
+	"cmp"
+	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -9,89 +12,92 @@ import (
 
 // MessageSummary is a listed message header.
 type MessageSummary struct {
-	UID     uint32
-	Subject string
-	From    string
-	Date    time.Time
-	Flags   []string
-	Size    int64
+	UID         uint32
+	Subject     string
+	From        string // name and address of the sender
+	FromName    string
+	FromAddress string
+	To          []string // names of the recipients, or their addresses
+	Date        time.Time
+	Flags       []string
+	Size        int64
+}
+
+// PageOptions selects a page of messages, newest first.
+type PageOptions struct {
+	Offset int
+	Limit  int
+	Unread bool   // only messages without the \Seen flag
+	Query  string // server-side text search
 }
 
 // List returns the most recent messages of a folder.
 func (c *Client) List(folder string, limit int) ([]MessageSummary, error) {
+	msgs, _, err := c.ListPage(folder, PageOptions{Limit: limit})
+	return msgs, err
+}
+
+// Search performs a server-side text search, newest messages first.
+func (c *Client) Search(folder, query string, limit int) ([]MessageSummary, error) {
+	msgs, _, err := c.ListPage(folder, PageOptions{Limit: limit, Query: query})
+	return msgs, err
+}
+
+// ListPage returns one page of a folder and whether older messages follow. Only
+// the headers of that page are transferred.
+func (c *Client) ListPage(folder string, opts PageOptions) ([]MessageSummary, bool, error) {
 	if folder == "" {
 		folder = "INBOX"
+	}
+	if opts.Limit <= 0 {
+		opts.Limit = 25
 	}
 	sel, err := c.c.Select(folder, nil).Wait()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	if sel.NumMessages == 0 {
-		return nil, nil
-	}
-	if limit <= 0 {
-		limit = 25
-	}
-	n := uint32(limit)
-	if n > sel.NumMessages {
-		n = sel.NumMessages
-	}
-	start := sel.NumMessages - n + 1
-	seqset := imap.SeqSet{{Start: start, Stop: sel.NumMessages}}
-
-	opts := &imap.FetchOptions{
-		Envelope:     true,
-		Flags:        true,
-		UID:          true,
-		InternalDate: true,
-		RFC822Size:   true,
-	}
-	msgs, err := c.c.Fetch(seqset, opts).Collect()
-	if err != nil {
-		return nil, err
-	}
-	out := make([]MessageSummary, 0, len(msgs))
-	for _, m := range msgs {
-		s := MessageSummary{UID: uint32(m.UID), Size: m.RFC822Size, Date: m.InternalDate}
-		if m.Envelope != nil {
-			s.Subject = m.Envelope.Subject
-			s.From = formatAddresses(m.Envelope.From)
+	if opts.Query == "" && !opts.Unread {
+		first, last, more := pageRange(int(sel.NumMessages), opts)
+		if last == 0 {
+			return nil, false, nil
 		}
-		for _, f := range m.Flags {
-			s.Flags = append(s.Flags, string(f))
-		}
-		out = append(out, s)
+		msgs, err := c.fetchSummaries(imap.SeqSet{{Start: uint32(first), Stop: uint32(last)}})
+		return msgs, more, err
 	}
-	// Newest first.
-	for i, j := 0, len(out)-1; i < j; i, j = i+1, j-1 {
-		out[i], out[j] = out[j], out[i]
-	}
-	return out, nil
-}
 
-// Search performs a server-side text search and returns matching UIDs.
-func (c *Client) Search(folder, query string, limit int) ([]MessageSummary, error) {
-	if folder == "" {
-		folder = "INBOX"
+	criteria := &imap.SearchCriteria{}
+	if opts.Query != "" {
+		criteria.Text = []string{opts.Query}
 	}
-	if _, err := c.c.Select(folder, nil).Wait(); err != nil {
-		return nil, err
+	if opts.Unread {
+		criteria.NotFlag = []imap.Flag{imap.FlagSeen}
 	}
-	data, err := c.c.UIDSearch(&imap.SearchCriteria{Text: []string{query}}, nil).Wait()
+	data, err := c.c.UIDSearch(criteria, nil).Wait()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	uids := data.AllUIDs()
-	if len(uids) == 0 {
-		return nil, nil
+	slices.Sort(uids)
+	first, last, more := pageRange(len(uids), opts)
+	if last == 0 {
+		return nil, false, nil
 	}
-	if limit <= 0 {
-		limit = 25
+	msgs, err := c.fetchSummaries(imap.UIDSetNum(uids[first-1 : last]...))
+	return msgs, more, err
+}
+
+// pageRange returns the 1-based positions of a page counted from the newest of
+// total messages; last is 0 when the page is empty.
+func pageRange(total int, opts PageOptions) (first, last int, more bool) {
+	last = total - opts.Offset
+	if last <= 0 {
+		return 0, 0, false
 	}
-	if len(uids) > limit {
-		uids = uids[len(uids)-limit:]
-	}
-	set := imap.UIDSetNum(uids...)
+	first = max(1, last-opts.Limit+1)
+	return first, last, first > 1
+}
+
+func (c *Client) fetchSummaries(set imap.NumSet) ([]MessageSummary, error) {
 	opts := &imap.FetchOptions{Envelope: true, Flags: true, UID: true, InternalDate: true, RFC822Size: true}
 	msgs, err := c.c.Fetch(set, opts).Collect()
 	if err != nil {
@@ -103,12 +109,19 @@ func (c *Client) Search(folder, query string, limit int) ([]MessageSummary, erro
 		if m.Envelope != nil {
 			s.Subject = m.Envelope.Subject
 			s.From = formatAddresses(m.Envelope.From)
+			if from := m.Envelope.From; len(from) > 0 {
+				s.FromName, s.FromAddress = from[0].Name, from[0].Addr()
+			}
+			for _, to := range m.Envelope.To {
+				s.To = append(s.To, cmp.Or(to.Name, to.Addr()))
+			}
 		}
 		for _, f := range m.Flags {
 			s.Flags = append(s.Flags, string(f))
 		}
 		out = append(out, s)
 	}
+	slices.SortStableFunc(out, func(a, b MessageSummary) int { return cmp.Compare(b.UID, a.UID) })
 	return out, nil
 }
 
@@ -154,7 +167,8 @@ func (c *Client) Move(folder string, uids []uint32, dest string) error {
 	if _, err := c.c.Copy(set, dest).Wait(); err != nil {
 		return err
 	}
-	if _, err := c.c.Store(set, &imap.StoreFlags{Op: imap.StoreFlagsAdd, Silent: true, Flags: []imap.Flag{imap.FlagDeleted}}, nil).Collect(); err != nil {
+	deleted := &imap.StoreFlags{Op: imap.StoreFlagsAdd, Silent: true, Flags: []imap.Flag{imap.FlagDeleted}}
+	if _, err := c.c.Store(set, deleted, nil).Collect(); err != nil {
 		return err
 	}
 	_, err := c.c.UIDExpunge(set).Collect()
@@ -167,8 +181,12 @@ func (c *Client) Delete(folder string, uids []uint32, permanent bool) error {
 		folder = "INBOX"
 	}
 	if !permanent {
-		trash := c.findFolder(imap.MailboxAttrTrash, "Trash", "Deleted Items", "Deleted Messages", "Papierkorb", "Corbeille")
-		if trash != "" && !strings.EqualFold(trash, folder) {
+		// Without a known trash folder nothing is deleted: the caller has to ask.
+		trash, err := c.SpecialFolder(KindTrash)
+		if err != nil {
+			return fmt.Errorf("not deleted: %w", err)
+		}
+		if !strings.EqualFold(trash, folder) {
 			return c.Move(folder, uids, trash)
 		}
 	}
@@ -176,7 +194,8 @@ func (c *Client) Delete(folder string, uids []uint32, permanent bool) error {
 		return err
 	}
 	set := uidSet(uids)
-	if _, err := c.c.Store(set, &imap.StoreFlags{Op: imap.StoreFlagsAdd, Silent: true, Flags: []imap.Flag{imap.FlagDeleted}}, nil).Collect(); err != nil {
+	deleted := &imap.StoreFlags{Op: imap.StoreFlagsAdd, Silent: true, Flags: []imap.Flag{imap.FlagDeleted}}
+	if _, err := c.c.Store(set, deleted, nil).Collect(); err != nil {
 		return err
 	}
 	_, err := c.c.UIDExpunge(set).Collect()

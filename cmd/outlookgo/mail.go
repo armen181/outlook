@@ -136,12 +136,7 @@ func cmdList(args []string) error {
 	if strings.EqualFold(imapFolder, "inbox") {
 		imapFolder = "INBOX"
 	}
-	var msgs []imapmail.MessageSummary
-	if *search != "" {
-		msgs, err = c.Search(imapFolder, *search, *top)
-	} else {
-		msgs, err = c.List(imapFolder, *top)
-	}
+	msgs, _, err := c.ListPage(imapFolder, imapmail.PageOptions{Limit: *top, Unread: *unread, Query: *search})
 	if err != nil {
 		return err
 	}

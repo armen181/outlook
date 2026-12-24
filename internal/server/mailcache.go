@@ -1,11 +1,13 @@
 package server
 
 import (
-	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"outlookgo/internal/config"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -15,43 +17,31 @@ import (
 // freshness window (settings.mail.cacheMinutes); when it has passed the data is
 // refetched, and when the network fails the last copy is served instead.
 //
-// File names: folders-<account>.json, messages-<account>-<query>.json,
-// msg-<account>-<id>.json — all inside the server's cache directory.
+// File names are <kind>-<account hash>[-<key hash>].json, all inside the
+// server's cache directory. Hashes keep them short and free of addresses.
 
 type cacheEnvelope[T any] struct {
 	Updated time.Time `json:"updated"`
 	Data    T         `json:"data"`
 }
 
-// cacheName hashes long/awkward components (folder ids, message ids) so file
-// names stay short and filesystem-safe.
-func cacheName(parts ...string) string {
-	out := make([]string, 0, len(parts))
-	for i, p := range parts {
-		p = strings.ToLower(strings.TrimSpace(p))
-		if i == 0 {
-			out = append(out, sanitizeCacheKey(p))
-			continue
-		}
-		sum := sha1.Sum([]byte(p))
-		out = append(out, hex.EncodeToString(sum[:6])+"-"+sanitizeCacheKey(p))
+// cacheName builds the file name (without extension) for an entry of an
+// account. Keys are hashed as they are: Graph ids are case-sensitive.
+func cacheName(kind, accountKey string, key ...string) string {
+	name := cachePrefix(kind, accountKey)
+	if len(key) == 0 {
+		return name
 	}
-	return strings.Join(out, "-")
+	return name + "-" + shortHash(strings.Join(key, "\x00"), 16)
 }
 
-func sanitizeCacheKey(s string) string {
-	var b strings.Builder
-	for _, r := range s {
-		switch {
-		case r >= 'a' && r <= 'z', r >= '0' && r <= '9', r == '.', r == '_':
-			b.WriteRune(r)
-		case r == '@':
-			b.WriteRune('_')
-		default:
-			b.WriteRune('-')
-		}
-	}
-	return b.String()
+func cachePrefix(kind, accountKey string) string {
+	return kind + "-" + shortHash(strings.ToLower(accountKey), 6)
+}
+
+func shortHash(s string, size int) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:size])
 }
 
 // mailCachePath returns the on-disk path for a cache file ("" when caching is
@@ -83,18 +73,11 @@ func cacheWrite[T any](path string, data T) error {
 	if path == "" {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
 	raw, err := json.Marshal(cacheEnvelope[T]{Updated: time.Now(), Data: data})
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return config.WriteFileAtomic(path, raw)
 }
 
 // cacheTTL is how long cached listings (mail folders/messages and calendar
@@ -116,51 +99,108 @@ func (s *Server) bodyTTL() time.Duration {
 	return time.Duration(days) * 24 * time.Hour
 }
 
-// invalidateMessageLists drops every message list for an account (used after
-// actions: read flags, moves, deletes and sends all change those lists).
+// invalidateMessageLists drops the message lists and folder counters of an
+// account: read flags, moves, deletes and sends change both.
 func (s *Server) invalidateMessageLists(accountKey string) {
+	s.listMu.Lock()
+	defer s.listMu.Unlock()
+	s.listChanges++
+	s.removeCached(cachePrefix("messages", accountKey) + "-*.json")
+	s.removeCached(cachePrefix("folders", accountKey) + ".json")
+}
+
+// listVersion is taken before a listing is requested, for storeList.
+func (s *Server) listVersion() int {
+	s.listMu.Lock()
+	defer s.listMu.Unlock()
+	return s.listChanges
+}
+
+// storeList caches a listing unless messages were changed since it was
+// requested: it would bring back what the user just deleted.
+func storeList[T any](s *Server, path string, version int, data T) {
+	s.listMu.Lock()
+	defer s.listMu.Unlock()
+	if s.listChanges == version {
+		_ = cacheWrite(path, data)
+	}
+}
+
+func (s *Server) removeCached(pattern string) {
 	if s.cacheDir == "" {
 		return
 	}
-	matches, _ := filepath.Glob(filepath.Join(s.cacheDir, "messages-"+sanitizeCacheKey(accountKey)+"-*.json"))
+	matches, _ := filepath.Glob(filepath.Join(s.cacheDir, pattern))
 	for _, m := range matches {
 		_ = os.Remove(m)
 	}
 }
 
-// bodyCacheName is the cache key for an opened message body. The "v2" prefix
-// marks the shape that carries both HTML and plain text.
+// bodyKind names the cached message bodies. The number changes with the shape
+// or meaning of what is stored.
+const bodyKind = "msgv4"
+
+// bodyCacheName is the cache key for an opened message body.
 func bodyCacheName(accountKey, id string) string {
-	return cacheName("msgv2", accountKey, id)
+	return cacheName(bodyKind, accountKey, id)
 }
 
 // invalidateMessages drops cached bodies for specific messages.
 func (s *Server) invalidateMessages(accountKey string, ids ...string) {
 	for _, id := range ids {
-		p := s.mailCachePath(bodyCacheName(accountKey, id))
-		if p != "" {
+		if p := s.mailCachePath(bodyCacheName(accountKey, id)); p != "" {
 			_ = os.Remove(p)
 		}
 	}
 }
 
-// pruneMailCache removes cache files older than maxAge (called on startup).
-func (s *Server) pruneMailCache(maxAge time.Duration) {
-	if s.cacheDir == "" || maxAge <= 0 {
+// purgeAccountCache removes everything stored for an account (sign-out).
+func (s *Server) purgeAccountCache(accountKey string) {
+	s.removeCached("*-" + shortHash(strings.ToLower(accountKey), 6) + "*.json")
+	if p := s.calendarCachePath(accountKey); p != "" {
+		_ = os.Remove(p)
+	}
+}
+
+// PurgeAccountCache is purgeAccountCache for callers without a running server
+// (the CLI's logout command).
+func PurgeAccountCache(cfg *config.Config, accountKey string) {
+	New(cfg).purgeAccountCache(accountKey)
+}
+
+// listMaxAge is how long listings that were not refreshed stay available for
+// offline use before they are deleted.
+const listMaxAge = 30 * 24 * time.Hour
+
+var cacheFileName = regexp.MustCompile(
+	`^(?:(folders|messages|contacts|` + bodyKind + `)-[0-9a-f]{12}(?:-[0-9a-f]{32})?|(calendar)-.+)\.json$`)
+
+// pruneMailCache removes expired entries, files written by earlier versions
+// (their names are never looked up again) and leftovers of interrupted writes.
+func (s *Server) pruneMailCache() {
+	if s.cacheDir == "" {
 		return
 	}
 	entries, err := os.ReadDir(s.cacheDir)
 	if err != nil {
 		return
 	}
-	cutoff := time.Now().Add(-maxAge)
+	bodyMaxAge := s.bodyTTL()
 	for _, e := range entries {
 		info, err := e.Info()
 		if err != nil || info.IsDir() {
 			continue
 		}
-		if info.ModTime().Before(cutoff) {
-			_ = os.Remove(filepath.Join(s.cacheDir, e.Name()))
+		age := time.Since(info.ModTime())
+		m := cacheFileName.FindStringSubmatch(e.Name())
+		switch {
+		case m == nil && strings.HasSuffix(e.Name(), ".tmp") && age < time.Hour:
+			continue // may still be written by another process
+		case m != nil && m[1] == bodyKind && age < bodyMaxAge:
+			continue
+		case m != nil && m[1] != bodyKind && age < listMaxAge:
+			continue
 		}
+		_ = os.Remove(filepath.Join(s.cacheDir, e.Name()))
 	}
 }

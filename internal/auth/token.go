@@ -62,18 +62,11 @@ func SaveToken(key string, t *Token) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
-		return err
-	}
 	data, err := json.MarshalIndent(t, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmp := p + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, p)
+	return config.WriteFileAtomic(p, data)
 }
 
 // DeleteToken removes a stored token.
@@ -109,13 +102,17 @@ func (r *tokenResponse) toToken() *Token {
 	}
 }
 
+// oauthHTTPClient talks to the identity provider. Without the timeout a stalled
+// connection would block every mail request waiting for the token.
+var oauthHTTPClient = &http.Client{Timeout: 30 * time.Second}
+
 func postForm(ctx context.Context, endpoint string, form url.Values, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := oauthHTTPClient.Do(req)
 	if err != nil {
 		return err
 	}
@@ -148,7 +145,7 @@ func Refresh(ctx context.Context, acct config.Account, t *Token, scopes []string
 		"client_id":     {ClientIDFor(acct)},
 		"refresh_token": {t.RefreshToken},
 	}
-	if len(scopes) > 0 {
+	if scopes = grantedScopes(scopes, t.Scope); len(scopes) > 0 {
 		form.Set("scope", strings.Join(scopes, " "))
 	}
 	var tr tokenResponse
@@ -177,7 +174,7 @@ func EnsureValid(ctx context.Context, acct config.Account, scopes []string) (*To
 	if t.Valid() {
 		return t, nil
 	}
-	return Refresh(ctx, acct, t, scopes)
+	return refreshShared(ctx, acct, t, scopes)
 }
 
 // TokenSource yields valid access tokens, refreshing as needed.
@@ -210,7 +207,7 @@ func (ts *TokenSource) AccessToken(ctx context.Context, force bool) (string, err
 		ts.tok = t
 	}
 	if force || !ts.tok.Valid() {
-		t, err := Refresh(ctx, ts.acct, ts.tok, ts.scopes)
+		t, err := refreshShared(ctx, ts.acct, ts.tok, ts.scopes)
 		if err != nil {
 			return "", err
 		}

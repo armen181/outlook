@@ -4,8 +4,9 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"outlookgo/internal/graph"
 	"time"
+
+	"outlookgo/internal/graph"
 )
 
 // eventFlags collects the shared create/update flags.
@@ -24,7 +25,7 @@ func newEventFlags(fs *flag.FlagSet) *eventFlags {
 	return &eventFlags{
 		subject:   fs.String("subject", "", "event subject"),
 		start:     fs.String("start", "", "start time (2026-01-31 14:00 or 14:00)"),
-		end:       fs.String("end", "", "end time (default: start + 1h)"),
+		end:       fs.String("end", "", "end time (default: start + 1h), or the last day of an all-day event"),
 		allDay:    fs.Bool("all-day", false, "all-day event"),
 		location:  fs.String("location", "", "location"),
 		body:      fs.String("body", "", "description text"),
@@ -48,18 +49,18 @@ func (ef *eventFlags) input() (graph.EventInput, error) {
 	}
 	end := start.Add(time.Hour)
 	if *ef.allDay {
-		end = start.AddDate(0, 0, 1)
+		end = start
 	}
 	if *ef.end != "" {
 		if end, err = graph.ParseWhen(*ef.end, now); err != nil {
 			return in, fmt.Errorf("--end: %w", err)
 		}
 	}
-	if !end.After(start) {
+	startOf, endOf := boundaries(*ef.allDay)
+	in.Start, in.End = startOf(start), endOf(end)
+	if !in.End.Time().After(in.Start.Time()) {
 		return in, fmt.Errorf("--end must be after --start")
 	}
-	in.Start = graph.NewDateTimeTimeZone(start)
-	in.End = graph.NewDateTimeTimeZone(end)
 	in.IsAllDay = *ef.allDay
 	if *ef.location != "" {
 		in.Location = &graph.Location{DisplayName: *ef.location}
@@ -67,13 +68,55 @@ func (ef *eventFlags) input() (graph.EventInput, error) {
 	if *ef.body != "" {
 		in.Body = &graph.ItemBody{ContentType: "text", Content: *ef.body}
 	}
-	for _, addr := range parseList(*ef.attendees) {
-		in.Attendees = append(in.Attendees, graph.Attendee{
-			EmailAddress: graph.EmailAddress{Address: addr},
-			Type:         "required",
-		})
-	}
+	in.Attendees = graph.Required(parseList(*ef.attendees))
 	return in, nil
+}
+
+// boundaries returns how the start and end of an event are stored. The end of
+// an all-day event is its last day.
+func boundaries(allDay bool) (start, end func(time.Time) graph.DateTimeTimeZone) {
+	if allDay {
+		return graph.AllDayStart, graph.AllDayEnd
+	}
+	return graph.NewDateTimeTimeZone, graph.NewDateTimeTimeZone
+}
+
+// patch returns the fields that were given on the command line.
+func (ef *eventFlags) patch(allDay bool) (map[string]any, error) {
+	patch := map[string]any{}
+	if ef.set["subject"] {
+		patch["subject"] = *ef.subject
+	}
+	if ef.set["all-day"] {
+		patch["isAllDay"] = *ef.allDay
+	}
+	if ef.set["location"] {
+		patch["location"] = &graph.Location{DisplayName: *ef.location}
+	}
+	if ef.set["body"] {
+		patch["body"] = &graph.ItemBody{ContentType: "text", Content: *ef.body}
+	}
+	if ef.set["attendees"] {
+		patch["attendees"] = graph.Required(parseList(*ef.attendees))
+	}
+	startOf, endOf := boundaries(allDay)
+	for _, f := range []struct {
+		name, value string
+		store       func(time.Time) graph.DateTimeTimeZone
+	}{{"start", *ef.start, startOf}, {"end", *ef.end, endOf}} {
+		if !ef.set[f.name] {
+			continue
+		}
+		t, err := graph.ParseWhen(f.value, time.Now())
+		if err != nil {
+			return nil, fmt.Errorf("--%s: %w", f.name, err)
+		}
+		patch[f.name] = f.store(t)
+	}
+	if len(patch) == 0 {
+		return nil, fmt.Errorf("nothing to update (provide at least one of --subject/--start/--end/--location/--body/--all-day/--attendees)")
+	}
+	return patch, nil
 }
 
 func cmdEventNew(args []string) error {
@@ -146,46 +189,21 @@ func cmdEventUpdate(args []string) error {
 		return err
 	}
 
-	patch := map[string]any{}
-	now := time.Now()
-	if ef.set["subject"] {
-		patch["subject"] = *ef.subject
-	}
-	if ef.set["all-day"] {
-		patch["isAllDay"] = *ef.allDay
-	}
-	if ef.set["location"] {
-		patch["location"] = &graph.Location{DisplayName: *ef.location}
-	}
-	if ef.set["body"] {
-		patch["body"] = &graph.ItemBody{ContentType: "text", Content: *ef.body}
-	}
-	if ef.set["start"] {
-		start, err := graph.ParseWhen(*ef.start, now)
+	client := graph.NewClient(*acct)
+	allDay := *ef.allDay
+	if !ef.set["all-day"] && (ef.set["start"] || ef.set["end"]) {
+		// Dates of all-day events are stored differently.
+		current, err := client.GetEvent(context.Background(), id)
 		if err != nil {
-			return fmt.Errorf("--start: %w", err)
+			return err
 		}
-		patch["start"] = graph.NewDateTimeTimeZone(start)
+		allDay = current.IsAllDay
 	}
-	if ef.set["end"] {
-		end, err := graph.ParseWhen(*ef.end, now)
-		if err != nil {
-			return fmt.Errorf("--end: %w", err)
-		}
-		patch["end"] = graph.NewDateTimeTimeZone(end)
+	patch, err := ef.patch(allDay)
+	if err != nil {
+		return err
 	}
-	if ef.set["attendees"] {
-		var attendees []graph.Attendee
-		for _, addr := range parseList(*ef.attendees) {
-			attendees = append(attendees, graph.Attendee{EmailAddress: graph.EmailAddress{Address: addr}, Type: "required"})
-		}
-		patch["attendees"] = attendees
-	}
-	if len(patch) == 0 {
-		return fmt.Errorf("nothing to update (provide at least one of --subject/--start/--end/--location/--body/--all-day/--attendees)")
-	}
-
-	ev, err := graph.NewClient(*acct).UpdateEvent(context.Background(), id, patch)
+	ev, err := client.UpdateEvent(context.Background(), id, patch)
 	if err != nil {
 		return err
 	}

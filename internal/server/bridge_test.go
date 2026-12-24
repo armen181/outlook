@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -24,8 +25,8 @@ func TestSchemeHandlerServesUIAndAPI(t *testing.T) {
 	call := func(method, uri string, body []byte) reply {
 		var got reply
 		done := make(chan struct{})
-		handler(method, uri, body, func(status int, mime string, data []byte) {
-			got = reply{status, mime, data}
+		handler(method, uri, body, func(status int, header http.Header, data []byte) {
+			got = reply{status, header.Get("Content-Type"), data}
 			close(done)
 		})
 		<-done

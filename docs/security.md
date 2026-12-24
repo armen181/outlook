@@ -8,7 +8,8 @@
   and the MCP token can be rotated from the UI.
 - The cache (`~/.config/outlookgo/cache/`) holds mail listings and message
   bodies for offline use; prune it by lowering *Keep message copies* or
-  deleting the directory.
+  deleting the directory. Signing out deletes the account's part of it, in the
+  app and with `outlookgo logout`.
 
 ## Network
 
@@ -19,13 +20,17 @@
 | MCP endpoint | loopback only, bearer token, read-only unless enabled, per-call audit log |
 
 TLS is used for all provider connections (Graph, IMAP/SMTP, token endpoints).
+SMTP on port 587 starts unencrypted by design and must switch to TLS before the
+password is sent; without TLS nothing is sent.
 
 ## Rendering
 
 - Mail HTML is rendered inside a **sandboxed iframe** (no scripts, no
   same-origin), served from a `blob:` URL, with a restrictive inner CSP.
-- **Remote images are blocked by default** (`mail.loadRemoteImages` opts in);
-  inline `data:` images always work.
+- **Remote images are blocked by default** (`mail.loadRemoteImages` opts in),
+  because they tell the sender when a message was read. *Show pictures* loads
+  them for one message. Pictures that came with the message are shown (up to
+  2 MB each, 8 MB together; larger ones are listed as attachments).
 - The UI enforces a strict CSP (`default-src 'self'`, no inline scripts from
   the network), `X-Frame-Options: DENY`, `nosniff` and `no-referrer`.
 

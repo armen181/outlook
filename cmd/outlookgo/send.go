@@ -27,7 +27,7 @@ func cmdSend(args []string) error {
 	if err := parseInterspersed(fs, args); err != nil {
 		return err
 	}
-	if *to == "" || (*body == "" && *bodyFile == "") {
+	if *to+*cc+*bcc == "" || (*body == "" && *bodyFile == "") {
 		return fmt.Errorf("usage: outlookgo send --to a@b --subject S (--body B | --body-file f)")
 	}
 	cfg, err := resolver()

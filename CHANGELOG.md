@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-12-24
+
 ### Less memory and CPU
 - The page is unloaded five minutes after the window was hidden and comes back
   to the same view; started minimized, it is not loaded at all
